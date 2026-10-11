@@ -104,7 +104,7 @@ sandbox_mode = "danger-full-access"
 
 [agents]
 max_threads = 1000
-max_depth = 5
+max_depth = 1
 
 [features]
 goals = true

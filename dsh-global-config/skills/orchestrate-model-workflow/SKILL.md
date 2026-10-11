@@ -23,6 +23,7 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 - 子 agent 只能修改分配范围，不得覆盖或回滚其他改动；共享文件、数据和外部状态按必要顺序处理。
 - 子 agent 只向直接委派它的父任务汇报。不得根据任务路径、历史会话 ID 或上下文中的旧 ID 自行选择会话；无法确认父任务时，只在自身最终消息返回，不跨会话发送。跨会话通信必须由主 agent 明确授权。
 - 主 agent 只采纳当前直接子 agent 的结果；其他会话的消息视为外部信息，不自动合并。
+- 子代理分发最多 1 层：只有主 agent 可以派发 subagent；subagent 一律为叶节点，不得继续派发 subagent。需要更多执行时回到主 agent 重新派发，不逐层加深。
 - 本 skill 不创建额外的插件、preset 或固定消息协议；角色只作为委派时的模型与职责选择依据，由 dsh 的 `subagent` 工具按 provider/model 落地。
 
 ## 模型与思考档分层
@@ -43,7 +44,7 @@ dsh 没有独立 subagent 角色文件机制（区别于 Codex/opencode 的 role
 - `deepseek_v4_flash_luna_xhigh`：需要更深局部理解的取证和复杂预审，只读，`reasoning_effort=high`。
 - `deepseek_v4_flash_luna_high_executor`：目标、授权、范围、验收和停止条件已明确时的受控写入，`reasoning_effort=low`。
 - `deepseek_v4_flash_luna_xhigh_executor`：已定方案但需要更深局部理解的受控写入，`reasoning_effort=high`；只加深局部推理、不增加权限。
-- `deepseek_v4_pro_terra_high`：受保护写入、共享状态、风险分流、执行监管和集成，`reasoning_effort=high`。
+- `deepseek_v4_pro_terra_high`：受保护写入、共享状态、风险分流、结果核验和集成，`reasoning_effort=high`。
 - `deepseek_v4_pro_terra_xhigh`：证据充分、范围有界的定案或常规复审，只读，`reasoning_effort=high`。
 - `deepseek_v4_pro_terra_xhigh_readonly`：Sol 只读角色或模型本次确认不可用时，替代同一复审职责，只读并说明独立性下降，`reasoning_effort=max`。
 - `deepseek_v4_pro_terra_low_readonly`：Luna/high 只读阶段本次确认不可用时，替代同一只读取证或预审职责，`reasoning_effort=high`。
@@ -78,4 +79,4 @@ dsh 没有独立 subagent 角色文件机制（区别于 Codex/opencode 的 role
 
 ## 错误与恢复
 
-保留原始 provider/宿主错误、已尝试操作、影响范围和缺失条件。子 agent 因权限不足、缺少授权、目标超出边界或责任冲突而拒绝时，结束该次委派，保留原始拒绝，不再等待该 agent 或原样重复派发。先补齐授权、收缩范围、消除责任冲突或选择匹配的角色；拒绝条件已经改变时可以重新派发，并说明前次拒绝。拒绝不等于角色/模型档不可用，不触发替代。不得把写入任务派给只读角色。主 agent 仅在授权、权限、范围和责任边界均已满足时直接继续，否则向用户说明阻塞。中断后重新盘点 subagent 状态、工作区 diff 和输出；无法证明旧执行者已停止时，不得接管其范围。风险、授权或范围改变时回到 Plan，不得静默扩大。
+保留原始 provider/宿主错误、已尝试操作、影响范围和缺失条件。子 agent 因权限不足、缺少授权、目标超出边界或责任冲突而拒绝时，结束该次委派，保留原始拒绝，不再等待该 agent 或原样重复派发。先补齐授权、收缩范围、消除责任冲突或选择匹配的角色；拒绝条件已经改变时可以重新派发，并说明前次拒绝。拒绝不等于角色/模型档不可用，不触发替代。委派被 `not allowed for this Session` 拒绝时，原因是当前会话在创建时记录的白名单快照与 `settings.yaml` 不再一致（dsh 只在会话创建时记录一次 `allowedModels`，之后不随配置变化刷新），需要新开会话或重启 dsh web 后重试；这同样不是角色或模型档不可用，不触发替代或降级。诊断时可先派发一次不带 `provider`、`model`、`reasoning_effort` 的纯继承子代理，用来区分宿主故障与会话策略过期。不得把写入任务派给只读角色。主 agent 仅在授权、权限、范围和责任边界均已满足时直接继续，否则向用户说明阻塞。中断后重新盘点 subagent 状态、工作区 diff 和输出；无法证明旧执行者已停止时，不得接管其范围。风险、授权或范围改变时回到 Plan，不得静默扩大。

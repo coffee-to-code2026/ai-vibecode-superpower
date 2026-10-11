@@ -629,6 +629,7 @@ test('dsh workflow skill variant keeps the stages and references the shared deep
   assert.match(text, /默认并行优先/);
   assert.match(text, /替代仅对本次派发生效，是临时且可重新评估的选择/);
   assert.match(text, /不得把写入任务派给只读角色/);
+  assert.match(text, /not allowed for this Session/);
   assert.doesNotMatch(text, /subagent_type/);
   for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'OPENCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'sandbox_mode', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden));
 });

@@ -23,6 +23,7 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 - 子代理只能修改分配范围，不得覆盖或回滚其他改动；共享文件、数据和外部状态按必要顺序处理。
 - 子代理只向直接委派它的父任务汇报。不得根据任务路径、历史会话 ID 或上下文中的旧 ID 自行选择会话；无法确认父任务时，只在自身最终消息返回，不跨会话发送。跨会话通信必须由主代理明确授权。
 - 主代理只采纳当前直接子代理的结果；其他会话的消息视为外部信息，不自动合并。
+- 子代理分发最多 1 层：只有主代理可以派发 subagent；subagent 一律为叶节点，不得继续派发 subagent。需要更多执行时回到主代理重新派发，不逐层加深。
 
 ## 角色选择
 
@@ -34,7 +35,7 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 - `deepseek_v4_flash_luna_xhigh`：需要更深局部理解的取证和复杂预审，只读。
 - `deepseek_v4_flash_luna_high_executor`：目标、授权、范围、验收和停止条件已明确时的受控写入。
 - `deepseek_v4_flash_luna_xhigh_executor`：已定方案但需要更深局部理解的受控写入，只加深局部推理、不增加权限。
-- `deepseek_v4_pro_terra_high`：受保护写入、共享状态、风险分流、执行监管和集成。
+- `deepseek_v4_pro_terra_high`：受保护写入、共享状态、风险分流、结果核验和集成。
 - `deepseek_v4_pro_terra_xhigh`：证据充分、范围有界的定案或常规复审，只读。
 - `deepseek_v4_pro_terra_xhigh_readonly`：Sol 只读角色或模型本次确认不可用时，替代同一复审职责，只读并说明独立性下降。
 - `deepseek_v4_pro_terra_low_readonly`：Luna/high 只读阶段本次确认不可用时，替代同一只读取证或预审职责。
