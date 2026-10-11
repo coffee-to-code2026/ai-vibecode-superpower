@@ -30,14 +30,14 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 - `gpt_6_astra_high`：多约束、跨域或高复杂度的独立复审，只读。
 - `gpt_6_astra_xhigh`：证据冲突、根因未证实、缺少可靠 oracle 或需受约束重设计，只读。
 - `gpt_6_astra_max`：前级复审有效失败修复后的最高强度独立复审与最终升级验收，只读。
-- `gpt_6.1_sol_high`：受保护写入、共享状态、风险分流、执行监管和集成。
+- `gpt_6.1_sol_high`：受保护写入、共享状态、风险分流、结果核验和集成。
 - `gpt_6.1_sol_xhigh`：证据充分、范围有界的定案或常规复审，只读。
 - `gpt_6_luna_high`：常规跨文件取证、扫描和预审，只读。
 - `gpt_6_luna_xhigh`：需要更深局部理解的取证和复杂预审，只读。
 - `gpt_6_luna_high_executor`：目标、授权、范围、验收和停止条件已明确时的受控写入。
 - `gpt_6_luna_xhigh_executor`：已定方案但需要更深局部理解的受控写入。
 
-`gpt_6_sol_high` / `gpt_6_sol_xhigh` 是同型降级落点，仅在对应 gpt-6.1-sol 角色或模型本次确认不可用时使用，并保留原始不可用错误：`gpt_6_sol_high` 替代 `gpt_6.1_sol_high` 的保护执行、执行监管与集成职责；`gpt_6_sol_xhigh` 替代 `gpt_6.1_sol_xhigh` 的有界定案与常规复审职责。
+`gpt_6_sol_high` / `gpt_6_sol_xhigh` 是同型降级落点，仅在对应 gpt-6.1-sol 角色或模型本次确认不可用时使用，并保留原始不可用错误：`gpt_6_sol_high` 替代 `gpt_6.1_sol_high` 的保护执行、结果核验与集成职责；`gpt_6_sol_xhigh` 替代 `gpt_6.1_sol_xhigh` 的有界定案与常规复审职责。
 
 模型回退链：复审线 `gpt-6-astra -> gpt-6.1-sol -> gpt-6-sol`；主力线 `gpt-6.1-sol -> gpt-6-sol`；快速线 `gpt-6-luna` 没有更低位落点，luna 不可用时由主代理直接完成对应取证，luna executor 不可用时由 Sol 直接负责该次受控写入。astra 复审职责不可用时优先由只读的 `gpt_6.1_sol_xhigh` 替代，其职责或强度不足时落到 `gpt_6_sol_xhigh` 终点。
 

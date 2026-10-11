@@ -122,6 +122,7 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(text, /拒绝不等于 role\/model 不可用，不触发 fallback/);
   assert.match(text, /不得把写入任务派给只读 role/);
   assert.match(text, /授权、权限、范围和责任边界均已满足时直接继续/);
+  assert.match(text, /子代理分发最多 1 层/);
   assert.doesNotMatch(text, /路径锁|并行写入安全|所有.*串行/);
   const rolePattern = (role) => new RegExp(role.replace(/\./g, '\\.'));
   for (const role of [
@@ -135,14 +136,13 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
-test('protected execution roles and Luna executors allow the direct handoff matrix', async () => {
+test('protected execution roles keep the single-layer delegation boundary', async () => {
   const executors = ['gpt_6_luna_high_executor', 'gpt_6_luna_xhigh_executor'];
   for (const role of ['gpt_6.1_sol_high', 'gpt_6_sol_high']) {
     const text = await readFile(path.join(roles, `${role}.toml`), 'utf8');
-    const delegation = text.match(/可直接委派的执行子节点仅限 ([^。]+)。/u);
-    assert.ok(delegation, `${role} must list its permitted execution children`);
-    for (const executor of executors) assert.ok(delegation[1].includes(executor), `${role} must permit ${executor}`);
-    assert.doesNotMatch(delegation[1], /5\.6|terra/);
+    assert.match(text, /不得派生子 agent/);
+    assert.doesNotMatch(text, /可直接委派的执行子节点/);
+    for (const executor of executors) assert.doesNotMatch(text, new RegExp(executor));
   }
   for (const role of ['gpt_6_sol_high', 'gpt_6_sol_xhigh']) {
     const text = await readFile(path.join(roles, `${role}.toml`), 'utf8');
@@ -150,11 +150,15 @@ test('protected execution roles and Luna executors allow the direct handoff matr
   }
   for (const executor of executors) {
     const text = await readFile(path.join(roles, `${executor}.toml`), 'utf8');
-    const accepted = text.match(/只接受([^。]+)的直接委派/u);
-    assert.ok(accepted, `${executor} must define its direct-delegation boundary`);
-    assert.match(accepted[1], /`gpt_6\.1_sol_high`/);
-    assert.doesNotMatch(accepted[1], /terra/);
+    assert.match(text, /只接受主代理的直接委派/);
+    assert.doesNotMatch(text, /gpt_6\.1_sol_high/);
+    assert.match(text, /派生子 agent/);
   }
+});
+
+test('codex config caps subagent distribution at a single layer', async () => {
+  const text = await readFile(path.join(repository, 'codex-global-config', 'config.toml'), 'utf8');
+  assert.match(text, /^max_depth = 1$/m);
 });
 
 test('all eleven managed roles remain hash-addressed with model routing fields', async () => {
@@ -189,6 +193,7 @@ test('zcode workflow skill variant keeps the stages and drops codex-only mechani
   assert.match(text, /不得把写入任务派给只读角色/);
   assert.match(text, /风险与回滚、验收、验证、停止条件/);
   assert.match(text, /等价替代只有向上替补/);
+  assert.match(text, /子代理分发最多 1 层/);
   for (const forbidden of [
     'CODEX_HOME', 'coordinator_thread_id', 'gpt-5\\.6', 'sandbox_mode', 'avsp_'
   ]) assert.doesNotMatch(text, new RegExp(forbidden));
@@ -640,6 +645,7 @@ test('opencode workflow skill variant keeps the stages and references deepseek r
   assert.match(text, /不得把写入任务派给只读角色/);
   assert.match(text, /风险与回滚、验收、验证、停止条件/);
   assert.match(text, /`flash` 档承载 Luna 的常规取证与受控写入，`pro` 档承载 Terra 的受保护执行与 Sol 的独立复审/);
+  assert.match(text, /子代理分发最多 1 层/);
   for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'sandbox_mode', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden));
 });
 
@@ -720,6 +726,7 @@ test('dsh workflow skill variant keeps the stages and references the shared deep
   assert.match(text, /替代仅对本次派发生效，是临时且可重新评估的选择/);
   assert.match(text, /不得把写入任务派给只读角色/);
   assert.match(text, /not allowed for this Session/);
+  assert.match(text, /子代理分发最多 1 层/);
   assert.doesNotMatch(text, /subagent_type/);
   for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'OPENCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'sandbox_mode', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden));
 });
@@ -896,7 +903,7 @@ test('POSIX all client deploys all four homes sequentially with per-client trans
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout + '\n' + result.stderr, /四个客户端均已安装完成/);
-    assert.match(await readFile(path.join(codexHome, 'config.toml'), 'utf8'), /^model = "gpt-5\.6-terra"/m);
+    assert.match(await readFile(path.join(codexHome, 'config.toml'), 'utf8'), /^model = "gpt-6\.1-sol"/m);
     assert.equal((await readdir(path.join(zcodeHome, 'agents', 'ai-vibecode-superpower'))).filter((name) => name.endsWith('.md')).length, 5);
     assert.equal((await readdir(path.join(opencodeHome, 'agent'))).filter((name) => name.endsWith('.md')).length, 12);
     assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /merge-ai\/deepseek-v4-flash/);
