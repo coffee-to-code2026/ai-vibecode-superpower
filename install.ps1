@@ -125,6 +125,37 @@ function Assert-ManagedRoles([string]$Kind, [string]$Directory, [string]$Manifes
     }
 }
 
+function Get-TomlTableHeader([string]$Line) {
+    $trimmed = $Line.Trim()
+    if (-not $trimmed.StartsWith('[')) { return $null }
+    $array = $trimmed.StartsWith('[[')
+    $opening = if ($array) { 2 } else { 1 }
+    $basic = $false; $literal = $false
+    for ($i = $opening; $i -lt $trimmed.Length; $i++) {
+        $character = $trimmed[$i]
+        if ($basic) {
+            if ($character -eq '\') { $i++ } elseif ($character -eq '"') { $basic = $false }
+            continue
+        }
+        if ($literal) {
+            if ($character -eq "'") { $literal = $false }
+            continue
+        }
+        if ($character -eq '"') { $basic = $true; continue }
+        if ($character -eq "'") { $literal = $true; continue }
+        if ($character -eq '[') { throw "Unsupported TOML table header: $Line" }
+        if ($character -eq ']') {
+            if ($array -and ($i + 1 -ge $trimmed.Length -or $trimmed[$i + 1] -ne ']')) { throw "Unsupported TOML array table header: $Line" }
+            $closing = if ($array) { 2 } else { 1 }
+            if ($trimmed.Substring($i + $closing) -notmatch '^\s*(#.*)?$') { throw "Unsupported TOML table header: $Line" }
+            $header = $trimmed.Substring($opening, $i - $opening).Trim()
+            if ($header.Length -eq 0) { throw "Unsupported TOML table header: $Line" }
+            return [pscustomobject]@{ Value = $header; IsArray = $array }
+        }
+    }
+    throw "Unsupported TOML table header: $Line"
+}
+
 function Assert-SafeTomlMergeInput([string]$Path) {
     function ConvertFrom-SafeQuotedTomlKey([string]$Key) {
         $KeyLength = $Key.Length
@@ -213,14 +244,10 @@ function Assert-SafeTomlMergeInput([string]$Path) {
         $trimmed = $line.Trim()
         if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
         if ($trimmed.Contains('"""') -or $trimmed.Contains("'''")) { throw "Unsupported multiline TOML in $Path" }
-        if ($trimmed.StartsWith('[[')) {
-            if ($trimmed -notmatch '^\[\[[^\]]+\]\]\s*(#.*)?$') { throw ('Unsupported TOML array table header in ' + $Path + ': ' + $trimmed) }
-            $section = '__array__'; continue
-        }
         if ($trimmed.StartsWith('[')) {
-            if ($trimmed -notmatch '^\[[^\]]+\]\s*(#.*)?$') { throw ('Unsupported TOML table header in ' + $Path + ': ' + $trimmed) }
-            $header = $trimmed.Substring(1, $trimmed.IndexOf(']') - 1)
-            $section = $header.Trim(); continue
+            $table = Get-TomlTableHeader $trimmed
+            $section = if ($table.IsArray) { '__array__' } else { $table.Value }
+            continue
         }
         $separator = Find-TomlAssignmentSeparator $trimmed
         if ($separator -lt 0) { throw "Unsupported TOML line in ${Path}: $line" }
@@ -253,8 +280,11 @@ function Get-ManagedConfigValues([string]$Path) {
     }
     $section = 'root'
     foreach ($line in Get-Content -LiteralPath $Path) {
-        if ($line -match '^\s*\[\[([^\]]+)\]\]') { $section = '__array__'; continue }
-        if ($line -match '^\s*\[([^\]]+)\]') { $section = $Matches[1].Trim(); continue }
+        if ($line.TrimStart().StartsWith('[')) {
+            $table = Get-TomlTableHeader $line
+            $section = if ($table.IsArray) { '__array__' } else { $table.Value }
+            continue
+        }
         if ($values.Contains($section) -and $line -match '^\s*([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(.+)$') {
             $key = $Matches[1]
             if ($values[$section].Contains($key)) { $values[$section][$key] = $Matches[2].Trim() }
@@ -295,10 +325,11 @@ function Merge-Config([string]$Template, [string]$Existing, [string]$Provider, [
         }
     }
     foreach ($line in $lines) {
-        if ($line -match '^\s*\[\[([^\]]+)\]\]') { & $flush $section; $section = '__array__'; $providerSection = $false; $providerSeen = @{}; $outputLines.Add($line); continue }
-        if ($line -match '^\s*\[([^\]]+)\]') {
+        if ($line.TrimStart().StartsWith('[')) {
             & $flush $section
-            $header = $Matches[1].Trim()
+            $table = Get-TomlTableHeader $line
+            if ($table.IsArray) { $section = '__array__'; $providerSection = $false; $providerSeen = @{}; $outputLines.Add($line); continue }
+            $header = $table.Value
             $section = if ($header -in @('agents','features')) { $header } else { '__other__' }
             if ($section -in @('agents','features')) { $seenSections[$section] = $true }
             $providerSection = $header -match '^model_providers\.(?:[A-Za-z0-9_-]+|"[^"]+"|''[^'']+'')$'
@@ -337,7 +368,7 @@ $root = Split-Path -Parent $PSCommandPath
 $sourceSystemDocs = Join-Path $root 'shared\docs\system'
 $clientProfiles = [ordered]@{
     codex = @{
-        Label = 'Codex'; HomeEnv = 'CODEX_HOME'; DefaultHome = '.codex'; RoleKind = 'toml'; RoleCount = 12; Placeholder = 'CODEX_HOME'
+        Label = 'Codex'; HomeEnv = 'CODEX_HOME'; DefaultHome = '.codex'; RoleKind = 'toml'; RoleCount = 11; Placeholder = 'CODEX_HOME'
         ConfigMode = 'toml'; RolesInstall = 'directory'; RolesRel = 'agents\ai-vibecode-superpower'
         Roles = Join-Path $root 'codex-global-config\agents\ai-vibecode-superpower'
         Manifest = Join-Path $root 'codex-global-config\agents\ai-vibecode-superpower.sha256'
@@ -349,6 +380,7 @@ $clientProfiles = [ordered]@{
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
             @{ Name = 'gpt-image-2-cli'; Source = (Join-Path $root 'codex-global-config\skills\gpt-image-2-cli') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'visual-aesthetics'; Source = (Join-Path $root 'shared\skills\visual-aesthetics') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'codex-global-config\skills\orchestrate-model-workflow') }
         )
     }
@@ -362,6 +394,7 @@ $clientProfiles = [ordered]@{
         Skills = @(
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'visual-aesthetics'; Source = (Join-Path $root 'shared\skills\visual-aesthetics') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'zcode-global-config\skills\orchestrate-model-workflow') }
         )
     }
@@ -511,6 +544,7 @@ try {
     if ($profile.RolesInstall -ne 'none') { Assert-ManagedRoles $profile.RoleKind (Join-Path $homePath $profile.RolesRel) $profile.Manifest $profile.RoleCount $(if ($profile.RolesInstall -eq 'files') { 0 } else { 1 }) }
     Write-Host "$label configuration installed in: $homePath"
     if ($profile.RolesInstall -eq 'none') { Write-Host 'Standalone skills installed.' } else { Write-Host 'Standalone skills and managed agent roles installed.' }
+    Write-Host "Restart $label to load the new configuration and skills."
     Write-Host "Backup directory: $backup"
     switch ($Client) {
         'zcode' { Write-Host 'Unmanaged ZCode state (cli/, v2/, plugins, other skills and agents) was not modified.' }

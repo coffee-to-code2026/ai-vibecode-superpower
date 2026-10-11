@@ -43,11 +43,15 @@ test('configure wires both clients and stays idempotent (PowerShell)', { skip: p
     const codexConfig = await readFile(path.join(project, '.codex', 'config.toml'), 'utf8');
     assert.match(codexConfig, /^\[mcp_servers\.codegraph\]$/m);
     assert.match(codexConfig, /^command = "codegraph"$/m);
+    assert.doesNotMatch(codexConfig, /aoci/i);
     const zcodeConfig = await readFile(path.join(project, '.zcode', 'config.json'), 'utf8');
     assertCodegraphJson(zcodeConfig);
+    const zcodeServers = JSON.parse(zcodeConfig).mcp?.servers ?? {};
+    assert.equal(zcodeServers.aoci, undefined, 'mcp.servers.aoci must not be written');
     assert.match(await readFile(path.join(project, 'AGENTS.md'), 'utf8'), /^## CodeGraph 与 RTK$/m);
     const gitignore = await readFile(path.join(project, '.gitignore'), 'utf8');
     assert.match(gitignore, /^\/\.codegraph\/$/m);
+    assert.doesNotMatch(gitignore, /^\/AGENTS\.md\.backup\.\*$/m);
     assert.match(gitignore, /^\/\.codex\/$/m);
     assert.match(gitignore, /^\/\.zcode\/$/m);
 
@@ -114,9 +118,9 @@ test('posix driver stays syntactically valid and keeps the client wiring branche
   assert.match(text, /--client\) \[ "\$#" -ge 2 \] \|\| die "--client 缺少取值"/);
   assert.match(text, /wire_codex=1; wire_zcode=1/);
   assert.match(text, /mcp\.servers/);
-  assert.match(text, /python3 - "\$zcode_config"/);
   assert.match(text, /\[ -t 0 \]/);
   assert.match(text, /Enter number or name \(q to quit\)/);
+  assert.doesNotMatch(text, /aoci/i);
 });
 
 test('powerShell driver keeps the interactive client prompt behind a tty guard', async () => {
@@ -125,6 +129,7 @@ test('powerShell driver keeps the interactive client prompt behind a tty guard',
   assert.match(text, /Enter number or name \(q to quit\)/);
   assert.match(text, /'  3\) Both'/);
   assert.match(text, /Cancelled: no client selected; nothing was written\./);
+  assert.doesNotMatch(text, /aoci/i);
 });
 
 test('configure wires both clients (POSIX)', { skip: process.platform === 'win32' }, async (t) => {
@@ -136,8 +141,12 @@ test('configure wires both clients (POSIX)', { skip: process.platform === 'win32
     await mkdir(project, { recursive: true });
     const result = await runResult('sh', [posixDriver, 'configure', '--project', project, '--client', 'both'], { cwd: repository });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(await readFile(path.join(project, '.codex', 'config.toml'), 'utf8'), /^\[mcp_servers\.codegraph\]$/m);
-    assertCodegraphJson(await readFile(path.join(project, '.zcode', 'config.json'), 'utf8'));
+    const codexToml = await readFile(path.join(project, '.codex', 'config.toml'), 'utf8');
+    assert.match(codexToml, /^\[mcp_servers\.codegraph\]$/m);
+    assert.doesNotMatch(codexToml, /aoci/i);
+    const zcodeJson = await readFile(path.join(project, '.zcode', 'config.json'), 'utf8');
+    assertCodegraphJson(zcodeJson);
+    assert.equal(JSON.parse(zcodeJson).mcp?.servers?.aoci, undefined, 'mcp.servers.aoci must not be written');
     const gitignore = await readFile(path.join(project, '.gitignore'), 'utf8');
     assert.match(gitignore, /^\/\.codegraph\/$/m);
     assert.match(gitignore, /^\/\.codex\/$/m);

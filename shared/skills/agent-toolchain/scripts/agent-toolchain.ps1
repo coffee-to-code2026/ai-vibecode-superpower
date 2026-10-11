@@ -58,6 +58,7 @@ function Get-PlatformName {
 }
 
 function Parse-Arguments {
+  if ($null -eq $DriverArgs) { $DriverArgs = @() }
   $script:Action = if ($Action) { $Action } else { '' }
   if ($script:Action -eq '' -and $DriverArgs.Count -eq 1 -and $DriverArgs[0] -in @('help', '-h', '--help')) {
     $script:Action = $DriverArgs[0]
@@ -163,6 +164,10 @@ function Test-AgentsH2At([string[]]$Lines, [int]$Index) {
   return $Index + 1 -lt $Lines.Count -and $Lines[$Index] -match '^[ ]{0,3}\S.*$' -and $Lines[$Index + 1] -match '^[ ]{0,3}-+[ \t]*$'
 }
 
+function Test-AgentsSectionBoundary([string]$Line) {
+  return $Line -match '^[ ]{0,3}##[ \t]+'
+}
+
 function Get-ManagedAgentsSection([string[]]$Lines, [string]$Heading) {
   $headingCandidates = @(Get-AgentsHeadingCandidates $Lines $Heading)
   if ($headingCandidates.Count -ne 1) {
@@ -173,7 +178,7 @@ function Get-ManagedAgentsSection([string[]]$Lines, [string]$Heading) {
   if ($candidate.Kind -ne 'atx' -or $Lines[$candidate.Index] -cne $Heading) { Fail 'AGENTS.md 的 CodeGraph 与 RTK 受管标题冲突' }
   $sectionLines = [System.Collections.Generic.List[string]]::new()
   for ($index = $candidate.Index; $index -lt $Lines.Count; $index += 1) {
-    if ($index -gt $candidate.Index -and (Test-AgentsH2At $Lines $index)) { break }
+    if ($index -gt $candidate.Index -and (Test-AgentsSectionBoundary $Lines[$index])) { break }
     [void]$sectionLines.Add($Lines[$index])
   }
   while ($sectionLines.Count -gt 0 -and [string]::IsNullOrEmpty($sectionLines[$sectionLines.Count - 1])) {
@@ -334,13 +339,13 @@ DO_NOT_TRACK = "1"
   if ($needsIgnoreCodex) { $ignoreWrite += '/.codex/' }
   if ($needsIgnoreZcode) { $ignoreWrite += '/.zcode/' }
   if ($ignoreWrite.Count -gt 0) { Append-ProjectText $ignorePath ($ignoreWrite -join "`n") }
-  Note '项目 CodeGraph 与 RTK 受管配置已就绪'
+  Note '项目 CodeGraph、RTK 受管配置已就绪'
 }
 
 function Load-TrustedManifest {
   $script:Manifest = [ordered]@{
-    CODEGRAPH_VERSION = '1.6.0'; CODEGRAPH_NPM_PACKAGE = '@colbymchenry/codegraph'; RTK_VERSION = '0.46.0'
-    RTK_WIN32_X64_ASSET = 'rtk-x86_64-pc-windows-msvc.zip'; RTK_WIN32_X64_SHA256 = '9bc5acd54d35a916e4a561435963e0acf2f1a0115cf43dcfe2b719f361c8a970'
+    CODEGRAPH_VERSION = '1.6.2'; CODEGRAPH_NPM_PACKAGE = '@colbymchenry/codegraph'; RTK_VERSION = '0.51.0'
+    RTK_WIN32_X64_ASSET = 'rtk-x86_64-pc-windows-msvc.zip'; RTK_WIN32_X64_SHA256 = '1623e9b45d28b15122d69e7314776e1123a804224885ce07e7182fb40080f05c'
   }
 }
 
@@ -351,7 +356,7 @@ function Get-ToolValue([ValidateSet('codegraph', 'rtk')][string]$Tool, [Validate
   }
   if ($Tool -eq 'codegraph') { Fail "CodeGraph 只支持 version 字段；其余信息由 npm 管理" }
   $prefix = if ($script:PlatformName -eq 'win32-x64') { 'WIN32_X64' } else { Fail "未实现的平台：$script:PlatformName" }
-  $keyPrefix = if ($Tool -eq 'codegraph') { "CODEGRAPH_$prefix" } else { "RTK_$prefix" }
+  $keyPrefix = "RTK_$prefix"
   if ($Field -eq 'asset') { return $script:Manifest["${keyPrefix}_ASSET"] }
   if ($Field -eq 'sha') { return $script:Manifest["${keyPrefix}_SHA256"] }
   $version = Get-ToolValue $Tool 'version'
@@ -401,11 +406,11 @@ function Test-CodeGraphNpmReady {
 }
 function Get-Binary([string]$Tool, [string]$Directory) {
   if ($Tool -eq 'codegraph') { return Get-CodeGraphNpmBinary }
-  return Join-Path $Directory 'rtk.exe'
+  return Join-Path $Directory "$Tool.exe"
 }
 
 function Assert-SafeVersion([string]$Version) {
-  if ($Version -notmatch '^[0-9]+(?:\.[0-9]+)+$') { Fail "不安全的版本号：$Version" }
+  if ($Version -notmatch '^[0-9]+(?:\.[0-9]+)+(?:-rc[0-9]+)?$') { Fail "不安全的版本号：$Version" }
 }
 
 function Get-PeMachine([string]$Path) {
@@ -464,10 +469,10 @@ function Verify-VersionDirectory([string]$Tool, [string]$Version, [string]$Direc
     $receipt[$Matches[1]] = $Matches[2]
   }
   if ($receipt.tool -ne $Tool -or $receipt.version -ne $Version -or $receipt.archive_sha256 -ne (Get-ToolValue $Tool 'sha') -or $receipt.binary_sha256 -ne (Get-Sha256 $binary)) { Fail '安装验证失败：receipt 摘要' }
-  Assert-PeX64 $binary 'RTK'
+  Assert-PeX64 $binary $Tool
   $expectedVersion = Get-ToolValue $Tool 'version'
-  $expectedOutput = if ($Tool -eq 'codegraph') { $expectedVersion } else { "rtk $expectedVersion" }
-  if ((Invoke-ToolVersion $Tool $binary) -ne $expectedOutput) { Fail '安装验证失败：版本输出' }
+  $versionOutput = Invoke-ToolVersion $Tool $binary
+  if ($versionOutput -ne "rtk $expectedVersion") { Fail '安装验证失败：版本输出' }
 }
 
 function Get-CodeGraphLauncher {
@@ -495,12 +500,12 @@ exit /b %ERRORLEVEL%
 "@
 }
 
-function Get-PublicRtkBinary { return Join-Path $ToolchainBin 'rtk.exe' }
+function Get-PublicToolBinary([string]$Tool) { return Join-Path $ToolchainBin "$Tool.exe" }
 
-function Test-PublicRtkBinary([string]$Version) {
+function Test-PublicToolBinary([string]$Tool, [string]$Version) {
   try {
-    $publicPath = Get-PublicRtkBinary
-    $target = Get-Binary 'rtk' (Get-VersionDirectory 'rtk' $Version)
+    $publicPath = Get-PublicToolBinary $Tool
+    $target = Get-Binary $Tool (Get-VersionDirectory $Tool $Version)
     if (-not (Test-Path -LiteralPath $publicPath -PathType Leaf) -or -not (Test-Path -LiteralPath $target -PathType Leaf)) { return $false }
     $publicItem = Get-Item -LiteralPath $publicPath -Force
     if ($publicItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false }
@@ -523,24 +528,24 @@ function Remove-LegacyRtkLauncher {
   Remove-Item -LiteralPath $legacyPath -Force
 }
 
-function Ensure-PublicRtkBinary([string]$Version) {
+function Ensure-PublicToolBinary([string]$Tool, [string]$Version) {
   Assert-SafeVersion $Version
-  Verify-VersionDirectory 'rtk' $Version
+  Verify-VersionDirectory $Tool $Version
   Assert-LegacyRtkLauncherSafe
-  $publicPath = Get-PublicRtkBinary
+  $publicPath = Get-PublicToolBinary $Tool
   if (Test-Path -LiteralPath $publicPath) {
     $publicItem = Get-Item -LiteralPath $publicPath -Force
     if (($publicItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $publicItem.PSIsContainer) { Fail "$publicPath 必须是普通文件" }
-    if (Test-PublicRtkBinary $Version) {
+    if (Test-PublicToolBinary $Tool $Version) {
       Remove-LegacyRtkLauncher
       return
     }
-    $currentVersion = Get-CurrentVersion 'rtk'
-    if (-not $currentVersion -or -not (Test-PublicRtkBinary $currentVersion)) { Fail "$publicPath 已被非受管理目标占用" }
+    $currentVersion = Get-CurrentVersion $Tool
+    if (-not $currentVersion -or -not (Test-PublicToolBinary $Tool $currentVersion)) { Fail "$publicPath 已被非受管理目标占用" }
   }
-  $target = Get-Binary 'rtk' (Get-VersionDirectory 'rtk' $Version)
-  $temporary = Join-Path $ToolchainBin ".rtk-$([Guid]::NewGuid().ToString('N')).tmp"
-  $backup = Join-Path $ToolchainBin ".rtk-$([Guid]::NewGuid().ToString('N')).bak"
+  $target = Get-Binary $Tool (Get-VersionDirectory $Tool $Version)
+  $temporary = Join-Path $ToolchainBin ".$Tool-$([Guid]::NewGuid().ToString('N')).tmp"
+  $backup = Join-Path $ToolchainBin ".$Tool-$([Guid]::NewGuid().ToString('N')).bak"
   try {
     New-Item -ItemType HardLink -Path $temporary -Target $target | Out-Null
     if (Test-Path -LiteralPath $publicPath -PathType Leaf) {
@@ -552,15 +557,15 @@ function Ensure-PublicRtkBinary([string]$Version) {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
     if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }
   }
-  if (-not (Test-PublicRtkBinary $Version)) { Fail 'RTK 原生公共入口验证失败' }
+  if (-not (Test-PublicToolBinary $Tool $Version)) { Fail "$Tool 原生公共入口验证失败" }
   Remove-LegacyRtkLauncher
 }
 
 function Ensure-PublicLauncher([string]$Tool, [string]$Version = '') {
   New-Item -ItemType Directory -Path $ToolchainBin -Force | Out-Null
   if ($Tool -eq 'rtk') {
-    if ([string]::IsNullOrWhiteSpace($Version)) { Fail 'RTK 公共入口缺少版本号' }
-    Ensure-PublicRtkBinary $Version
+    if ([string]::IsNullOrWhiteSpace($Version)) { Fail "$Tool 公共入口缺少版本号" }
+    Ensure-PublicToolBinary $Tool $Version
     return
   }
   $path = Join-Path $ToolchainBin "$Tool.cmd"
@@ -599,7 +604,7 @@ function Get-CurrentVersion([string]$Tool) {
   $currentFile = Get-CurrentFile $Tool
   if (-not (Test-Path -LiteralPath $currentFile -PathType Leaf)) { return $null }
   $version = (Get-Content -LiteralPath $currentFile -Raw).Trim()
-  if ($version -notmatch '^[0-9]+(?:\.[0-9]+)+$') { return $null }
+  if ($version -notmatch '^[0-9]+(?:\.[0-9]+)+(?:-rc[0-9]+)?$') { return $null }
   return $version
 }
 
@@ -632,9 +637,9 @@ function Test-Ready([string]$Tool) {
     if ($Tool -eq 'codegraph') { return Test-CodeGraphNpmReady }
     $version = Get-ToolValue $Tool 'version'
     if ((Get-CurrentVersion $Tool) -ne $version) { return $false }
-    if (Test-Path -LiteralPath (Join-Path $ToolchainBin 'rtk.cmd')) { return $false }
+    if ($Tool -eq 'rtk' -and (Test-Path -LiteralPath (Join-Path $ToolchainBin 'rtk.cmd'))) { return $false }
     Verify-VersionDirectory $Tool $version
-    return Test-PublicRtkBinary $version
+    return Test-PublicToolBinary $Tool $version
   } catch { return $false }
 }
 
@@ -643,7 +648,7 @@ function Test-QuickReady([string]$Tool) {
     if ($Tool -eq 'codegraph') { return Test-CodeGraphNpmReady }
     $version = Get-ToolValue $Tool 'version'
     if ((Get-CurrentVersion $Tool) -ne $version) { return $false }
-    if (Test-Path -LiteralPath (Join-Path $ToolchainBin 'rtk.cmd')) { return $false }
+    if ($Tool -eq 'rtk' -and (Test-Path -LiteralPath (Join-Path $ToolchainBin 'rtk.cmd'))) { return $false }
     $directory = Get-VersionDirectory $Tool $version
     if (-not (Test-Path -LiteralPath $directory -PathType Container)) { return $false }
     Assert-NoReparsePoints $directory
@@ -656,10 +661,7 @@ function Test-QuickReady([string]$Tool) {
       $receipt[$Matches[1]] = $Matches[2]
     }
     if ($receipt.tool -ne $Tool -or $receipt.version -ne $version) { return $false }
-    if ($Tool -eq 'codegraph') {
-      if (-not (Test-Path -LiteralPath (Join-Path $directory 'node.exe') -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $directory 'lib/dist/bin/codegraph.js') -PathType Leaf)) { return $false }
-    }
-    return Test-PublicRtkBinary $version
+    return Test-PublicToolBinary $Tool $version
   } catch { return $false }
 }
 
@@ -767,7 +769,7 @@ function Install-Tool([ValidateSet('codegraph', 'rtk')][string]$Tool) {
   if (Test-Path -LiteralPath $destination) {
     Verify-VersionDirectory $Tool $version
     if ($script:DryRun) {
-      Note "dry-run: 发布已校验的 $Tool $version 到 $ToolchainBin\\rtk.exe"
+      Note "dry-run: 发布已校验的 $Tool $version 到 $ToolchainBin\\$Tool.exe"
       return
     }
     Set-CurrentVersion $Tool $version
@@ -777,7 +779,7 @@ function Install-Tool([ValidateSet('codegraph', 'rtk')][string]$Tool) {
   if ($script:DryRun) {
     Note "dry-run: 下载 $(Get-ToolValue $Tool 'url')"
     Note "dry-run: 验证 SHA-256 $(Get-ToolValue $Tool 'sha')"
-    Note "dry-run: 安装到 $destination 并创建 $ToolchainBin\\rtk.exe"
+    Note "dry-run: 安装到 $destination 并创建 $ToolchainBin\\$Tool.exe"
     return
   }
   $workDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "agent-toolchain-$([Guid]::NewGuid().ToString('N'))"
@@ -791,15 +793,15 @@ function Install-Tool([ValidateSet('codegraph', 'rtk')][string]$Tool) {
     $extract = Join-Path $workDirectory 'extract'
     Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
     Assert-NoReparsePoints $extract
-    $candidates = @(Get-ChildItem -LiteralPath $extract -Filter 'rtk.exe' -File -Recurse)
-    if ($candidates.Count -ne 1) { Fail '归档中 RTK binary 数量异常' }
-    $bundleRoot = $candidates[0].Directory.FullName
-    Assert-PeX64 $candidates[0].FullName 'RTK'
+    $candidates = @(Get-ChildItem -LiteralPath $extract -Filter "$Tool.exe" -File -Recurse)
+    if ($candidates.Count -ne 1) { Fail "归档中 $Tool binary 数量异常" }
+    Assert-PeX64 $candidates[0].FullName $Tool
     $toolDirectory = Get-ToolDirectory $Tool
     New-Item -ItemType Directory -Path $toolDirectory -Force | Out-Null
     Assert-NoReparsePoints $toolDirectory
     $stage = Join-Path $toolDirectory ".install-$version-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $stage | Out-Null
+    $bundleRoot = $candidates[0].Directory.FullName
     Get-ChildItem -LiteralPath $bundleRoot -Force | Copy-Item -Destination $stage -Recurse -Force
     $binary = Get-Binary $Tool $stage
     $receipt = @("tool=$Tool", "version=$version", "archive_sha256=$(Get-Sha256 $archive)", "binary_sha256=$(Get-Sha256 $binary)", "url=$(Get-ToolValue $Tool 'url')")
@@ -949,8 +951,11 @@ function Invoke-Upgrade {
   $codeGraphNeedsUpgrade = -not (Test-Ready 'codegraph')
   $rtkNeedsUpgrade = -not (Test-Ready 'rtk')
   if (-not $codeGraphNeedsUpgrade -and -not $rtkNeedsUpgrade) {
-    Note 'CodeGraph 与 RTK 已是当前受支持版本；不下载或重建索引'
-    if ($script:DryRun) { Note 'dry-run: 将运行完整 doctor' }
+    Note 'CodeGraph、RTK 已是当前受支持版本；不下载或重建索引'
+    if ($script:DryRun) {
+      Note 'dry-run: 将运行完整 doctor'
+      return
+    }
     Invoke-Doctor
     return
   }
@@ -974,11 +979,12 @@ function Invoke-Maintain {
 
 function Invoke-Rollback {
   if (-not $script:RollbackTool -or -not $script:RollbackVersion) { Fail 'rollback 需要工具和版本' }
-  if ($script:RollbackTool -ne 'rtk') { Fail 'CodeGraph 使用 npm 固定版本安装，不支持此回滚命令' }
+  if ($script:RollbackTool -eq 'codegraph') { Fail 'CodeGraph 使用 npm 固定版本安装，不支持此回滚命令' }
+  if ($script:RollbackTool -ne 'rtk') { Fail "未知回滚工具：$($script:RollbackTool)" }
   Assert-SafeVersion $script:RollbackVersion
   Verify-VersionDirectory $script:RollbackTool $script:RollbackVersion
   Set-CurrentVersion $script:RollbackTool $script:RollbackVersion
-  Note "$script:RollbackTool 已切换到 $script:RollbackVersion"
+  Note "$($script:RollbackTool) 已切换到 $($script:RollbackVersion)"
 }
 
 Parse-Arguments

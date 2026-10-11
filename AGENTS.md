@@ -20,10 +20,10 @@
 
 ## 权威来源
 
-- 共享平台文档与工具无关 skills：`shared/`（`docs/system/`、`agent-toolchain`、`project-doc-planner`），由各客户端的安装器共同安装。
+- 共享平台文档与工具无关 skills：`shared/`（`docs/system/`、`agent-toolchain`、`project-doc-planner`、`visual-aesthetics`），由各客户端的安装器共同安装。
 - Codex 全局行为规范：`codex-global-config/AGENTS.md`；安装后对应用户级 Codex home 中的 `AGENTS.md`。ZCode 对应 `zcode-global-config/AGENTS.md` 与用户级 ZCode home（`~/.zcode`），opencode 对应 `opencode-global-config/AGENTS.md` 与 `~/.config/opencode`，dsh 对应 `dsh-global-config/AGENTS.md` 与 `$DSH_HOME`（默认 `~/.dsh`）。
 - 工作流路由、交接与验收：`codex-global-config/skills/orchestrate-model-workflow/SKILL.md`（Codex 变体）、`zcode-global-config/skills/orchestrate-model-workflow/SKILL.md`（ZCode 变体）、`opencode-global-config/skills/orchestrate-model-workflow/SKILL.md`（opencode 变体）与 `dsh-global-config/skills/orchestrate-model-workflow/SKILL.md`（dsh 变体）。
-- role 本地权限与输出边界：`codex-global-config/agents/ai-vibecode-superpower/`（12 个 toml role）、`zcode-global-config/agents/ai-vibecode-superpower/`（5 个 md agent）与 `opencode-global-config/agents/ai-vibecode-superpower/`（12 个 md subagent，deepseek 模型）。角色命名统一为 `模型_版本_类型_思考档`（如 `glm_5.3_flash_low`、`gpt_5.6_luna_high`、`deepseek_v4_flash_luna_high`），同模型同档位冲突时追加职责后缀。dsh 没有角色文件机制，角色只作为 skill 内的模型档与职责选择依据。
+- role 本地权限与输出边界：`codex-global-config/agents/ai-vibecode-superpower/`（11 个 toml role：luna / sol / astra 三型，sol 含 gpt-6.1 主力与 gpt-6 同型回退）、`zcode-global-config/agents/ai-vibecode-superpower/`（5 个 md agent）与 `opencode-global-config/agents/ai-vibecode-superpower/`（12 个 md subagent，deepseek 模型）。角色命名统一为 `模型_版本_类型_思考档`（如 `glm_5.3_flash_low`、`gpt_6_astra_max`、`deepseek_v4_flash_luna_high`），同模型同档位冲突时追加职责后缀。dsh 没有角色文件机制，角色只作为 skill 内的模型档与职责选择依据。
 - 安装与合并逻辑：`install.ps1`、`install.sh`（每平台一个安装器，交互选择客户端或以 `-Client`/位置参数指定，支持 `all` 一次安装全部客户端）；不要直接编辑已安装的全局副本作为最终修改。
 
 ## 修改与验证

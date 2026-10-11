@@ -199,7 +199,8 @@ managed_agents_section() {
     }
     function is_setext_underline(value) { return value ~ "^[ ]?[ ]?[ ]?-+[ \t]*$" }
     function is_h2(line_no) {
-      return is_atx_h2(lines[line_no]) || (line_no < NR && lines[line_no] ~ "^[ ]?[ ]?[ ]?[^[:space:]].*$" && is_setext_underline(lines[line_no + 1]))
+      if (is_atx_h2(lines[line_no])) return 1
+      return (line_no < NR && lines[line_no] ~ "^[ ]?[ ]?[ ]?[^[:space:]].*$" && is_setext_underline(lines[line_no + 1]))
     }
     { if (NR == 1) sub(/^\xef\xbb\xbf/, ""); sub(/\r$/, ""); lines[NR] = $0 }
     END {
@@ -315,7 +316,7 @@ configure_project() {
   if [ "$wire_zcode" -eq 1 ]; then
     if [ -f "$zcode_config" ]; then
       command -v python3 >/dev/null 2>&1 || die '合并已存在的 .zcode/config.json 需要 python3；未写入任何文件'
-      python3 - "$zcode_config" <<'PYEOF'
+      python3 - "$zcode_config" "$PROJECT" <<'PYEOF'
 import json
 import sys
 
@@ -450,21 +451,21 @@ DO_NOT_TRACK = "1"'
     fi
   fi
   [ -z "$ignore_write" ] || append_project_text "$ignore" "$ignore_write"
-  note "项目 CodeGraph 与 RTK 受管配置已就绪"
+  note "项目 CodeGraph、RTK 受管配置已就绪"
 }
 
 load_trusted_manifest() {
-  CODEGRAPH_VERSION=1.6.0
+  CODEGRAPH_VERSION=1.6.2
   CODEGRAPH_NPM_PACKAGE='@colbymchenry/codegraph'
-  RTK_VERSION=0.46.0
+  RTK_VERSION=0.51.0
   RTK_DARWIN_ARM64_ASSET=rtk-aarch64-apple-darwin.tar.gz
-  RTK_DARWIN_ARM64_SHA256=484e5dd2b4bfdbbb910727a0ba1e2d63b2e23efa922cfcc7300fd131bca3e10a
+  RTK_DARWIN_ARM64_SHA256=8817d8b71afc02ac8bf06eb24bcc41c306592ab735b68e8fee9db1ba0de7cb59
   RTK_DARWIN_X64_ASSET=rtk-x86_64-apple-darwin.tar.gz
-  RTK_DARWIN_X64_SHA256=67eb651fa9cfc4a4ea65876242eb71b8837abdac40521d0dd363214ec1a068dd
+  RTK_DARWIN_X64_SHA256=bd39c8153f4147358360c7dc51665a8131cc9ee16f81f69a9402ffa500be3cc2
   RTK_LINUX_ARM64_ASSET=rtk-aarch64-unknown-linux-gnu.tar.gz
-  RTK_LINUX_ARM64_SHA256=e8c2e1787f46017ea7c5a711b2bc6a7f7cf61c7ad69385b4c1e4daff1135dcd1
+  RTK_LINUX_ARM64_SHA256=8d6d1aad9e69b42481eda7039507d1f7ee93698f87713cecd873d287c1931632
   RTK_LINUX_X64_ASSET=rtk-x86_64-unknown-linux-musl.tar.gz
-  RTK_LINUX_X64_SHA256=79aa5b89c69566feceb66c8a27cfbe52237fc7ee3e683115f43745a3262d21
+  RTK_LINUX_X64_SHA256=5028d3b19a8f0990d30fec9fbb07e32782bc5698e618fb1861aad8a9ccba4eb5
   select_platform_assets
 }
 
@@ -495,7 +496,7 @@ binary_in_dir() {
   tool=$1
   directory=$2
   case "$tool" in
-    rtk) printf '%s/rtk\n' "$directory" ;;
+    rtk) printf '%s/%s\n' "$directory" "$tool" ;;
     *) die "不支持的工具：$tool" ;;
   esac
 }
@@ -530,7 +531,7 @@ codegraph_npm_ready() {
 managed_binary() {
   case "$1" in
     codegraph) codegraph_npm_binary || die "CodeGraph npm 全局入口不可用" ;;
-    rtk) binary_in_dir rtk "$TOOLCHAIN_HOME/rtk/current" ;;
+    rtk) binary_in_dir "$1" "$TOOLCHAIN_HOME/$1/current" ;;
     *) die "不支持的工具：$1" ;;
   esac
 }
@@ -610,11 +611,11 @@ EOF
 run_tool_version() {
   tool=$1
   binary=$2
-  if [ "$tool" = rtk ]; then
-    RTK_TELEMETRY_DISABLED=1 "$binary" --version
-  else
-    CODEGRAPH_TELEMETRY=0 CODEGRAPH_NO_UPDATE_CHECK=1 DO_NOT_TRACK=1 CODEGRAPH_NO_DOWNLOAD=1 "$binary" --version
-  fi
+  case "$tool" in
+    rtk) RTK_TELEMETRY_DISABLED=1 "$binary" --version ;;
+    codegraph) CODEGRAPH_TELEMETRY=0 CODEGRAPH_NO_UPDATE_CHECK=1 DO_NOT_TRACK=1 CODEGRAPH_NO_DOWNLOAD=1 "$binary" --version ;;
+    *) "$binary" --version ;;
+  esac
 }
 
 run_codegraph() {
@@ -634,7 +635,12 @@ version_matches() {
 }
 
 version_is_safe() {
-  case "$1" in
+  value=$1
+  case "$value" in
+    *[0-9]-rc) return 1 ;;
+    *[0-9]-rc[0-9]*) value="${value%%-rc*}${value#*-rc}" ;;
+  esac
+  case "$value" in
     ''|*[!0-9.]*|.*|*..*|*.) return 1 ;;
     *) return 0 ;;
   esac
@@ -648,7 +654,7 @@ verify_failure() {
 verify_version_dir() {
   tool=$1
   version=$2
-  [ "$tool" = rtk ] || { verify_failure "只有 RTK 使用受管版本目录"; return 1; }
+  case "$tool" in rtk) ;; *) { verify_failure "只有 RTK 使用受管版本目录"; return 1; } ;; esac
   version_is_safe "$version" || { verify_failure "版本格式"; return 1; }
   tool_dir="$TOOLCHAIN_HOME/$tool"
   version_dir=${3:-"$tool_dir/$version"}
@@ -686,9 +692,6 @@ is_ready() {
   [ "$(readlink "$tool_dir/current")" = "$tool_dir/$version" ] || return 1
   if [ "$tool" = rtk ]; then
     [ -f "$TOOLCHAIN_BIN/$tool" ] && [ ! -L "$TOOLCHAIN_BIN/$tool" ] && [ -x "$TOOLCHAIN_BIN/$tool" ] && rtk_launcher_matches "$TOOLCHAIN_BIN/$tool" || return 1
-  else
-    [ -L "$TOOLCHAIN_BIN/$tool" ] || return 1
-    [ "$(readlink "$TOOLCHAIN_BIN/$tool")" = "$(managed_binary "$tool")" ] || return 1
   fi
   verify_version_dir "$tool" "$version"
 }
@@ -696,7 +699,6 @@ is_ready() {
 quick_verify_version_dir() {
   tool=$1
   version=$2
-  [ "$tool" = rtk ] || return 1
   version_is_safe "$version" || return 1
   tool_dir="$TOOLCHAIN_HOME/$tool"
   version_dir="$tool_dir/$version"
@@ -726,9 +728,6 @@ quick_is_ready() {
   [ "$(readlink "$tool_dir/current")" = "$tool_dir/$version" ] || return 1
   if [ "$tool" = rtk ]; then
     [ -f "$TOOLCHAIN_BIN/$tool" ] && [ ! -L "$TOOLCHAIN_BIN/$tool" ] && [ -x "$TOOLCHAIN_BIN/$tool" ] && rtk_launcher_matches "$TOOLCHAIN_BIN/$tool" || return 1
-  else
-    [ -L "$TOOLCHAIN_BIN/$tool" ] || return 1
-    [ "$(readlink "$TOOLCHAIN_BIN/$tool")" = "$(managed_binary "$tool")" ] || return 1
   fi
   quick_verify_version_dir "$tool" "$version"
 }
@@ -995,7 +994,10 @@ restore_publication() {
 switch_current() {
   tool=$1
   version=$2
-  [ "$tool" = rtk ] || die "仅 RTK 支持受管版本回滚；CodeGraph 固定为 npm 审查版本"
+  case "$tool" in
+    rtk) ;;
+    *) die "仅 RTK 支持受管版本回滚；CodeGraph 固定为 npm 审查版本" ;;
+  esac
   version_is_safe "$version" || die "不安全的版本号：$version"
   tool_dir="$TOOLCHAIN_HOME/$tool"
   version_dir="$tool_dir/$version"
@@ -1011,7 +1013,10 @@ switch_current() {
 
 install_tool() {
   tool=$1
-  [ "$tool" = rtk ] || die "CodeGraph 必须通过官方 npm 包安装"
+  case "$tool" in
+    rtk) ;;
+    *) die "CodeGraph 必须通过官方 npm 包安装" ;;
+  esac
   version=$(tool_value "$tool" version)
   url=$(tool_value "$tool" url)
   expected_sha=$(tool_value "$tool" sha)
@@ -1221,8 +1226,11 @@ upgrade() {
   is_ready codegraph || codegraph_needs_upgrade=1
   is_ready rtk || rtk_needs_upgrade=1
   if [ "$codegraph_needs_upgrade" -eq 0 ] && [ "$rtk_needs_upgrade" -eq 0 ]; then
-    note "CodeGraph 与 RTK 已是当前受支持版本；不下载或重建索引"
-    [ "$DRY_RUN" -eq 1 ] && note "dry-run: 将运行完整 doctor"
+    note "CodeGraph、RTK 已是当前受支持版本；不下载或重建索引"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      note "dry-run: 将运行完整 doctor"
+      return
+    fi
     doctor
     return
   fi
@@ -1255,7 +1263,11 @@ maintain() {
 
 rollback() {
   [ -n "$ROLLBACK_TOOL" ] && [ -n "$ROLLBACK_VERSION" ] || die "rollback 需要工具和版本"
-  [ "$ROLLBACK_TOOL" = rtk ] || die "CodeGraph 使用 npm 固定版本安装，不支持此回滚命令"
+  case "$ROLLBACK_TOOL" in
+    rtk) ;;
+    codegraph) die "CodeGraph 使用 npm 固定版本安装，不支持此回滚命令" ;;
+    *) die "未知回滚工具：$ROLLBACK_TOOL" ;;
+  esac
   version_is_safe "$ROLLBACK_VERSION" || die "不安全的回滚版本"
   switch_current "$ROLLBACK_TOOL" "$ROLLBACK_VERSION"
   note "$ROLLBACK_TOOL 已切换到 $ROLLBACK_VERSION"
