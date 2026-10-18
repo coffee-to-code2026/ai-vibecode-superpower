@@ -92,6 +92,20 @@ test('global behavior rules do not hard-code obsolete host tool protocols', asyn
   assert.match(text, /按影响范围验证/);
 });
 
+test('four host AGENTS.md variants carry the same shared behavior gates', async () => {
+  const files = [
+    globalAgents,
+    zcodeAgents,
+    path.join(repository, 'opencode-global-config', 'AGENTS.md'),
+    path.join(repository, 'dsh-global-config', 'AGENTS.md')
+  ];
+  const sharedGates = ['先根治、再最小化改动', '功能不设开关', '文档先行', '遵守文首的全局仲裁边界'];
+  for (const file of files) {
+    const text = await readFile(file, 'utf8');
+    for (const gate of sharedGates) assert.ok(text.includes(gate), `missing shared gate "${gate}" in: ${file}`);
+  }
+});
+
 test('standalone workflow skill has the five behavior stages and no obsolete protocol terms', async () => {
   const text = await readFile(skill, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
