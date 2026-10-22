@@ -28,15 +28,15 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 
 ## 模型与思考档分层
 
-dsh 没有独立 subagent 角色文件机制（区别于 Codex/opencode 的 role/agent 文件），本适配不分发角色文件，而是用低于 `$DSH_HOME/settings.yaml` 的模型与思考档表达角色分层；角色命名沿用统一公式 `模型_版本_类型_思考档`（如 `deepseek_v4_flash_luna_high`），只作为委派时选择模型与职责的依据。所有角色共用同一个模型，差异只来自职责、权限和 `reasoning_effort`：
+dsh 没有独立 subagent 角色文件机制（区别于 Codex/opencode 的 role/agent 文件），本适配不分发角色文件，而是用低于 dsh 模型配置（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`，旧版为 `$DSH_HOME/settings.yaml`）的模型与思考档表达角色分层；角色命名沿用统一公式 `模型_版本_类型_思考档`（如 `deepseek_v4_flash_luna_high`），只作为委派时选择模型与职责的依据。所有角色共用同一个模型，差异只来自职责、权限和 `reasoning_effort`：
 
 | 角色分组 | provider/model | 思考档（`reasoning_effort`） | 用途 |
 | --- | --- | --- | --- |
-| Luna | `qpt` / `deepseek-v4.1-flash` | `low`、`high` | 常规跨文件取证、受控写入、复用和成本优先。 |
-| Terra | `qpt` / `deepseek-v4.1-flash` | `high`、`max` | 受保护执行、风险分流、集成和常规复审。 |
-| Sol | `qpt` / `deepseek-v4.1-flash` | `high`、`max` | 复杂定案、升级调查和最高强度独立复审。 |
+| Luna | `duocai-deepseek` / `deepseek-v4.1-flash` | `low`、`high` | 常规跨文件取证、受控写入、复用和成本优先。 |
+| Terra | `duocai-deepseek` / `deepseek-v4.1-flash` | `high`、`max` | 受保护执行、风险分流、集成和常规复审。 |
+| Sol | `duocai-deepseek` / `deepseek-v4.1-flash` | `high`、`max` | 复杂定案、升级调查和最高强度独立复审。 |
 
-适配生效需要 `qpt` provider 声明 `deepseek-v4.1-flash`，并在该模型条目上声明 `reasoningEfforts`（`low` / `high` / `max`）。该模型不支持 `medium` 与 `xhigh`：dsh 不会把不支持的档位钳制到邻近档位，而是直接以 `UNSUPPORTED_REASONING_EFFORT` 拒绝派发，因此下面的角色选择把 12 个角色收敛到 `low` / `high` / `max`。角色名中的思考档后缀沿用统一公式和 opencode 角色名，不代表实际 `reasoning_effort`；实际值以角色选择列表为准。
+适配生效需要 provider `duocai-deepseek`（Duocai；旧版默认 `qpt`）声明 `deepseek-v4.1-flash`，并在该模型条目上声明 `reasoningEfforts`（`low` / `high` / `max`）。该模型不支持 `medium` 与 `xhigh`：dsh 不会把不支持的档位钳制到邻近档位，而是直接以 `UNSUPPORTED_REASONING_EFFORT` 拒绝派发，因此下面的角色选择把 12 个角色收敛到 `low` / `high` / `max`。角色名中的思考档后缀沿用统一公式和 opencode 角色名，不代表实际 `reasoning_effort`；实际值以角色选择列表为准。
 
 ## 角色选择
 

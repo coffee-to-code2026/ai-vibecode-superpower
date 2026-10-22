@@ -14,13 +14,13 @@ dsh 没有独立 subagent 角色文件机制（区别于 Codex/opencode 的 role
 
 ## 模型与思考档分层
 
-角色分层复用 `~/.dsh/settings.yaml` 的 provider（参考默认 `qpt`），要求声明模型 `deepseek-v4.1-flash`，并在该模型条目上声明 `reasoningEfforts`；所有角色共用该模型，差异来自职责、权限与 `reasoning_effort`：
+角色分层复用 dsh 模型配置中的 provider：本机参考 `duocai-deepseek`（Duocai，`deepseek-v4.1-flash` 走该 provider），旧版默认是 `qpt`。配置位置为当前 profile 的 patch（`$DSH_HOME/profiles/<profile>/cordis.patch.yml`，旧版为 `$DSH_HOME/settings.yaml`），要求声明模型 `deepseek-v4.1-flash` 并在该模型条目上声明 `reasoningEfforts`；所有角色共用该模型，差异来自职责、权限与 `reasoning_effort`：
 
 | 角色分组 | provider/model | 思考档 | 角色 |
 | --- | --- | --- | --- |
-| Luna | `qpt` / `deepseek-v4.1-flash` | `low`、`high` | 取证、预审、受控写入等常规与低成本路径。 |
-| Terra | `qpt` / `deepseek-v4.1-flash` | `high`、`max` | 受保护执行、风险分流、集成与常规复审。 |
-| Sol | `qpt` / `deepseek-v4.1-flash` | `high`、`max` | 复杂定案、升级调查与最高强度独立复审。 |
+| Luna | `duocai-deepseek` / `deepseek-v4.1-flash` | `low`、`high` | 取证、预审、受控写入等常规与低成本路径。 |
+| Terra | `duocai-deepseek` / `deepseek-v4.1-flash` | `high`、`max` | 受保护执行、风险分流、集成与常规复审。 |
+| Sol | `duocai-deepseek` / `deepseek-v4.1-flash` | `high`、`max` | 复杂定案、升级调查与最高强度独立复审。 |
 
 该模型不支持 `medium` 与 `xhigh`；dsh 对不支持的档位直接以 `UNSUPPORTED_REASONING_EFFORT` 拒绝派发、不做钳制，因此 12 个角色已收敛到 `low` / `high` / `max`。模型条目需要形如：
 
@@ -28,7 +28,7 @@ dsh 没有独立 subagent 角色文件机制（区别于 Codex/opencode 的 role
 { id: deepseek-v4.1-flash, name: deepseek-v4.1-flash, input: [text, image], reasoningEfforts: { off: null, low: low, high: high, max: max } }
 ```
 
-安装脚本只探测并提示模型档与 `reasoningEfforts` 是否已声明，**不写入或覆盖** `settings.yaml`。
+安装脚本只探测并提示模型档与 `reasoningEfforts` 是否已声明（检查 `$DSH_HOME/settings.yaml` 与 `$DSH_HOME/profiles/*/cordis.patch.yml`），**不写入或覆盖** dsh 的任何模型配置。
 
 ## 明确不做
 
