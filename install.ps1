@@ -72,12 +72,28 @@ function Assert-TomlRoles([string]$Directory, [string]$Manifest, [int]$ExpectedC
     }
 }
 
-function Assert-AgentProfiles([string]$Directory, [string]$Manifest, [int]$ExpectedCount, [string]$Variant, [int]$Strict = 1) {
+function Get-AgentManifestHashes([string]$Manifest) {
     $hashes = @{}
     foreach ($line in Get-Content -LiteralPath $Manifest) {
         if ($line -notmatch '^([0-9a-f]{64}) {2}([^\s]+)$') { throw "Invalid agent manifest: $Manifest" }
-        $hashes[$Matches[2]] = $Matches[1]
+        # A following -notmatch resets $Matches; capture both groups first.
+        $hash = $Matches[1]
+        $name = $Matches[2]
+        if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|markdown)$') { throw "Unsafe managed agent name: $name" }
+        $hashes[$name] = $hash
     }
+    if ($hashes.Count -eq 0) { throw "Empty agent manifest: $Manifest" }
+    return $hashes
+}
+
+function Get-ManagedAgentNames([string]$Manifest, [int]$ExpectedCount) {
+    $hashes = Get-AgentManifestHashes $Manifest
+    if ($hashes.Count -ne $ExpectedCount) { throw "Expected $ExpectedCount managed agent names" }
+    return @($hashes.Keys | Sort-Object)
+}
+
+function Assert-AgentProfiles([string]$Directory, [string]$Manifest, [int]$ExpectedCount, [string]$Variant, [int]$Strict = 1) {
+    $hashes = Get-AgentManifestHashes $Manifest
     if ($hashes.Count -ne $ExpectedCount) { throw "Expected $ExpectedCount managed agent hashes" }
     if ($Strict -eq 1) {
         $files = @(Get-ChildItem -LiteralPath $Directory -Filter '*.md' -File)
@@ -113,6 +129,29 @@ function Assert-AgentProfiles([string]$Directory, [string]$Manifest, [int]$Expec
         }
         if ($name -ne $file.BaseName) { throw "Agent name mismatch: $($file.Name)/$name" }
     }
+}
+
+# 已安装状态的平铺校验：agents 根目录可能含用户自建文件，只按 manifest 逐文件核对。
+function Assert-AgentProfileFiles([string]$Directory, [string]$Manifest, [int]$ExpectedCount) {
+    $hashes = Get-AgentManifestHashes $Manifest
+    if ($hashes.Count -ne $ExpectedCount) { throw "Expected $ExpectedCount managed agent hashes" }
+    foreach ($name in $hashes.Keys) {
+        $path = Join-Path $Directory $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Managed agent file missing: $path" }
+        if ((Get-NormalizedHash $path) -ne $hashes[$name]) { throw "Agent hash mismatch: $name" }
+    }
+}
+
+function Test-LegacyAgentDir([string]$Directory, [string]$Manifest, [int]$ExpectedCount) {
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { return $false }
+    $hashes = Get-AgentManifestHashes $Manifest
+    if ($hashes.Count -ne $ExpectedCount) { return $false }
+    foreach ($name in $hashes.Keys) {
+        $path = Join-Path $Directory $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+        if ((Get-NormalizedHash $path) -ne $hashes[$name]) { return $false }
+    }
+    return $true
 }
 
 function Assert-ManagedRoles([string]$Kind, [string]$Directory, [string]$Manifest, [int]$ExpectedCount, [int]$Strict = 1) {
@@ -378,7 +417,6 @@ $clientProfiles = [ordered]@{
         ProviderSettings = Join-Path $root 'codex-global-config\model-provider-settings.toml'
         Skills = @(
             @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
-            @{ Name = 'gpt-image-2-cli'; Source = (Join-Path $root 'codex-global-config\skills\gpt-image-2-cli') },
             @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
             @{ Name = 'visual-aesthetics'; Source = (Join-Path $root 'shared\skills\visual-aesthetics') },
             @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'codex-global-config\skills\orchestrate-model-workflow') }
@@ -386,7 +424,7 @@ $clientProfiles = [ordered]@{
     }
     zcode = @{
         Label = 'ZCode'; HomeEnv = 'ZCODE_HOME'; DefaultHome = '.zcode'; RoleKind = 'md'; RoleCount = 5; Placeholder = 'ZCODE_HOME'
-        ConfigMode = 'none'; RolesInstall = 'directory'; RolesRel = 'agents\ai-vibecode-superpower'
+        ConfigMode = 'none'; RolesInstall = 'flat'; RolesRel = 'agents'
         Roles = Join-Path $root 'zcode-global-config\agents\ai-vibecode-superpower'
         Manifest = Join-Path $root 'zcode-global-config\agents\ai-vibecode-superpower.sha256'
         Instructions = Join-Path $root 'zcode-global-config\AGENTS.md'
@@ -486,6 +524,23 @@ $targets = @(
     @{ Name='AGENTS.md'; Target=(Join-Path $homePath 'AGENTS.md'); Candidate=(Join-Path $stage 'AGENTS.md'); Kind='File'; BackedUp=$false; InstallStarted=$false },
     @{ Name='docs'; Target=(Join-Path $homePath 'docs'); Candidate=(Join-Path $stage 'docs'); Kind='Directory'; BackedUp=$false; InstallStarted=$false }
 )
+# md agents are installed flat: the ZCode host only scans the top level of ~/.zcode/agents.
+if ($profile.RoleKind -eq 'md') {
+    foreach ($agentName in (Get-AgentManifestHashes $profile.Manifest).Keys) {
+        $targets += @{ Name="agents/$agentName"; Target=(Join-Path $homePath "agents\$agentName"); Candidate=(Join-Path $stage "agents\$agentName"); Kind='File'; BackedUp=$false; InstallStarted=$false }
+    }
+    $legacyAgentsDir = Join-Path $homePath 'agents\ai-vibecode-superpower'
+    if (Test-Path -LiteralPath $legacyAgentsDir -PathType Container) {
+        try {
+            Assert-AgentProfiles $legacyAgentsDir $profile.Manifest $profile.RoleCount
+            $targets += @{ Name='agents/ai-vibecode-superpower'; Target=$legacyAgentsDir; Candidate=$null; Kind='Directory'; BackedUp=$false; InstallStarted=$false }
+        } catch {
+            Write-Warning "Legacy managed agent directory does not match the manifest; left untouched: $legacyAgentsDir"
+        }
+    }
+} else {
+    $targets += @{ Name='agents/ai-vibecode-superpower'; Target=(Join-Path $homePath 'agents\ai-vibecode-superpower'); Candidate=(Join-Path $stage 'agents\ai-vibecode-superpower'); Kind='Directory'; BackedUp=$false; InstallStarted=$false }
+}
 if ($null -ne $existingConfig) {
     $targets = @(@{ Name='config.toml'; Target=$existingConfig; Candidate=(Join-Path $stage 'config.toml'); Kind='File'; BackedUp=$false; InstallStarted=$false }) + $targets
 }
@@ -494,6 +549,16 @@ if ($null -ne $stagedOpenCodeJson) {
 }
 if ($profile.RolesInstall -eq 'directory') {
     $targets += @{ Name='agents/ai-vibecode-superpower'; Target=(Join-Path $homePath $profile.RolesRel); Candidate=(Join-Path $stage 'agents\ai-vibecode-superpower'); Kind='Directory'; BackedUp=$false; InstallStarted=$false }
+} elseif ($profile.RolesInstall -eq 'flat') {
+    foreach ($agentName in Get-ManagedAgentNames $profile.Manifest $profile.RoleCount) {
+        $targets += @{ Name="agents/$agentName"; Target=(Join-Path (Join-Path $homePath $profile.RolesRel) $agentName); Candidate=(Join-Path (Join-Path $stage 'agents') $agentName); Kind='File'; BackedUp=$false; InstallStarted=$false }
+    }
+    $legacyAgentsDir = Join-Path (Join-Path $homePath $profile.RolesRel) 'ai-vibecode-superpower'
+    if (Test-LegacyAgentDir $legacyAgentsDir $profile.Manifest $profile.RoleCount) {
+        $targets += @{ Name='agents/ai-vibecode-superpower'; Target=$legacyAgentsDir; Candidate=$null; Kind='Directory'; BackedUp=$false; InstallStarted=$false }
+    } elseif (Test-Path -LiteralPath $legacyAgentsDir -PathType Container) {
+        Write-Warning "legacy managed agent directory does not match the manifest; left untouched: $legacyAgentsDir"
+    }
 } elseif ($profile.RolesInstall -eq 'files') {
     foreach ($file in Get-ChildItem -LiteralPath $profile.Roles -Filter '*.md' -File) {
         $targets += @{ Name="agent/$($file.Name)"; Target=(Join-Path $homePath "agent\$($file.Name)"); Candidate=(Join-Path $stage "agents\ai-vibecode-superpower\$($file.Name)"); Kind='File'; BackedUp=$false; InstallStarted=$false }
@@ -502,7 +567,7 @@ if ($profile.RolesInstall -eq 'directory') {
 foreach ($skill in $profile.Skills) { $targets += @{ Name="skills/$($skill.Name)"; Target=(Join-Path $homePath "skills\$($skill.Name)"); Candidate=(Join-Path $stage "skills\$($skill.Name)"); Kind='Directory'; BackedUp=$false; InstallStarted=$false } }
 foreach ($target in $targets) { Assert-InstallTarget $target.Target $target.Kind }
 $containers = @((Join-Path $homePath 'skills'),(Join-Path $homePath 'backups'))
-if ($profile.RolesInstall -eq 'directory') { $containers += (Join-Path $homePath 'agents') }
+if ($profile.RolesInstall -eq 'directory' -or $profile.RolesInstall -eq 'flat') { $containers += (Join-Path $homePath 'agents') }
 if ($profile.RolesInstall -eq 'files') { $containers += (Join-Path $homePath 'agent') }
 foreach ($container in $containers) { Assert-InstallContainer $container }
 
@@ -511,17 +576,22 @@ try {
     Assert-NoReparseChain $homePath
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $stage 'skills') -Force | Out-Null
-    if ($profile.RolesInstall -ne 'none') { New-Item -ItemType Directory -Path (Join-Path $stage 'agents\ai-vibecode-superpower') -Force | Out-Null }
+    if ($profile.RolesInstall -eq 'flat') { New-Item -ItemType Directory -Path (Join-Path $stage 'agents') -Force | Out-Null }
+    elseif ($profile.RolesInstall -ne 'none') { New-Item -ItemType Directory -Path (Join-Path $stage 'agents\ai-vibecode-superpower') -Force | Out-Null }
     Copy-Item $profile.Instructions (Join-Path $stage 'AGENTS.md')
     Copy-Item $profile.Docs (Join-Path $stage 'docs') -Recurse
     Copy-Item $sourceSystemDocs (Join-Path $stage 'docs\system') -Recurse
     if ($profile.RolesInstall -eq 'directory') { Copy-Item $profile.Roles (Join-Path $stage 'agents') -Recurse }
+    elseif ($profile.RolesInstall -eq 'flat') { foreach ($agentName in Get-ManagedAgentNames $profile.Manifest $profile.RoleCount) { Copy-Item (Join-Path $profile.Roles $agentName) (Join-Path $stage 'agents') } }
     elseif ($profile.RolesInstall -eq 'files') { Copy-Item (Join-Path $profile.Roles '*') (Join-Path $stage 'agents\ai-vibecode-superpower') }
     foreach ($skill in $profile.Skills) { Copy-Item $skill.Source (Join-Path $stage 'skills') -Recurse }
     if ($null -ne $existingConfig) { Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml') }
     if ($null -ne $stagedOpenCodeJson) { Copy-Item $profile.ConfigSource (Join-Path $stage 'opencode.json') }
     Expand-Placeholders $stage $profile.Placeholder $homePath
-    if ($profile.RolesInstall -ne 'none') { Assert-ManagedRoles $profile.RoleKind (Join-Path $stage 'agents\ai-vibecode-superpower') $profile.Manifest $profile.RoleCount }
+    if ($profile.RolesInstall -ne 'none') {
+        $stageRolesPath = if ($profile.RolesInstall -eq 'flat') { Join-Path $stage 'agents' } else { Join-Path $stage 'agents\ai-vibecode-superpower' }
+        Assert-ManagedRoles $profile.RoleKind $stageRolesPath $profile.Manifest $profile.RoleCount
+    }
 
     $backupRoot = Join-Path $homePath 'backups'
     New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
@@ -541,7 +611,11 @@ try {
             Move-Item -LiteralPath $target.Candidate -Destination $target.Target
         }
     }
-    if ($profile.RolesInstall -ne 'none') { Assert-ManagedRoles $profile.RoleKind (Join-Path $homePath $profile.RolesRel) $profile.Manifest $profile.RoleCount $(if ($profile.RolesInstall -eq 'files') { 0 } else { 1 }) }
+    if ($profile.RolesInstall -eq 'flat') {
+        Assert-AgentProfileFiles (Join-Path $homePath $profile.RolesRel) $profile.Manifest $profile.RoleCount
+    } elseif ($profile.RolesInstall -ne 'none') {
+        Assert-ManagedRoles $profile.RoleKind (Join-Path $homePath $profile.RolesRel) $profile.Manifest $profile.RoleCount $(if ($profile.RolesInstall -eq 'files') { 0 } else { 1 })
+    }
     Write-Host "$label configuration installed in: $homePath"
     if ($profile.RolesInstall -eq 'none') { Write-Host 'Standalone skills installed.' } else { Write-Host 'Standalone skills and managed agent roles installed.' }
     Write-Host "Restart $label to load the new configuration and skills."
@@ -556,21 +630,28 @@ try {
             Write-Host 'Unmanaged opencode state (unrelated agents/skills) was not modified.'
         }
         'dsh' {
-            Write-Host 'Unmanaged DSH state (settings.yaml, cli/, plugins and other skills) was not modified.'
-            $settingsPath = Join-Path $homePath 'settings.yaml'
+            Write-Host 'Unmanaged DSH state (settings.yaml, profiles, cli/, plugins and other skills) was not modified.'
             Write-Host '检查模型分层配置 ...'
-            if (Test-Path -LiteralPath $settingsPath -PathType Leaf) {
-                $settingsText = Get-Content -LiteralPath $settingsPath -Raw
-                $modelOk = $settingsText -match 'deepseek-v4\.1-flash'
-                $effortOk = $settingsText -match 'reasoningEfforts'
+            $probeFiles = @(Join-Path $homePath 'settings.yaml')
+            $profilePatchRoot = Join-Path $homePath 'profiles'
+            if (Test-Path -LiteralPath $profilePatchRoot -PathType Container) {
+                $probeFiles += @(Get-ChildItem -LiteralPath $profilePatchRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cordis.patch.yml' })
+            }
+            $probeHit = $false
+            foreach ($probeFile in $probeFiles) {
+                if (-not (Test-Path -LiteralPath $probeFile -PathType Leaf)) { continue }
+                $probeText = Get-Content -LiteralPath $probeFile -Raw
+                $modelOk = $probeText -match 'deepseek-v4\.1-flash'
+                $effortOk = $probeText -match 'reasoningEfforts'
                 if ($modelOk -and $effortOk) {
-                    Write-Host '已检测到 deepseek-v4.1-flash 模型档与 reasoningEfforts 声明，分层可用。'
-                } else {
-                    Write-Host '注意：settings.yaml 未同时包含 deepseek-v4.1-flash 与 reasoningEfforts 声明。'
-                    Write-Host 'orchestrate-model-workflow 的角色分层需要该模型档及其 reasoningEfforts（low/high/max），请按需补充。'
+                    $providerNote = if ($probeText -match 'duocai-deepseek') { 'provider duocai-deepseek' } else { '未声明 duocai-deepseek provider' }
+                    Write-Host "已检测到 $probeFile 的 deepseek-v4.1-flash 模型档与 reasoningEfforts 声明（$providerNote），分层可用。"
+                    $probeHit = $true
                 }
-            } else {
-                Write-Host "未找到 $settingsPath；模型分层请按需在 DSH 配置中声明 deepseek-v4.1-flash 与 reasoningEfforts。"
+            }
+            if (-not $probeHit) {
+                Write-Host '注意：未在 settings.yaml 或 profiles/<profile>/cordis.patch.yml 中找到同时包含 deepseek-v4.1-flash 与 reasoningEfforts 的声明。'
+                Write-Host 'orchestrate-model-workflow 的角色分层需要该模型档及其 reasoningEfforts（low/high/max），请按需补充。'
             }
         }
     }

@@ -112,8 +112,8 @@ goals = true
 ### ZCode
 
 - 可在 ZCode 会话运行时安装；安装成功后重启 ZCode，使 `~/.zcode/agents` 的角色和 `~/.zcode/skills` 生效。
-- ZCode 变体包含 5 个角色，按统一公式 `模型_版本_类型_思考档` 命名：`glm_5.3_flash_low`（常规取证）、`glm_5.3_flash_high`（深度取证）、`glm_5.3_flash_max`（写代码主力）、`glm_5.3_high`（审核主力）、`glm_5.3_max`（终审）；模型统一使用 ZCode 主用模型 `deepseek-v4-flash-0731`。`gpt-image-2-cli` 是 Codex 专属，不会安装到 ZCode。
-- 安装器只管理 `AGENTS.md`、`docs/`、`agents/ai-vibecode-superpower/` 和受管的 skills；不修改 ZCode 的 `cli/`、`v2/`、插件缓存或用户自建的其它 skills/agents。已有的 `AGENTS.md` 会先备份再替换。
+- ZCode 变体包含 5 个角色，按统一公式 `模型_版本_类型_思考档` 命名：`glm_5.3_flash_low`（常规取证）、`glm_5.3_flash_high`（深度取证）、`glm_5.3_flash_max`（写代码主力）、`glm_5.3_high`（审核主力）、`glm_5.3_max`（终审）；模型统一使用 ZCode 主用模型 `deepseek-v4-flash-0731`。
+- 安装器只管理 `AGENTS.md`、`docs/`、按 manifest 平铺安装到 `~/.zcode/agents/` 顶层的 5 个 md agent（新版 ZCode 宿主只扫描该目录顶层，子目录不参与发现）和受管的 skills；不修改 ZCode 的 `cli/`、`v2/`、插件缓存或用户自建的其它 skills/agents。已有的 `AGENTS.md` 会先备份再替换。
 
 **Windows（PowerShell 7）**，在仓库根目录运行：
 
@@ -141,7 +141,7 @@ sh ./install.sh opencode
 
 ### DSH
 
-DeepSeek Harness 适配分发全局行为规范与 `orchestrate-model-workflow`（dsh 变体），角色分层用 `$DSH_HOME/settings.yaml`（默认 `~/.dsh`，参考 `qpt` provider）的 `deepseek-v4.1-flash` 模型及其 `reasoningEfforts`（`low` / `high` / `max`）表达；dsh 没有角色文件机制，`agent-toolchain` 因无项目级 MCP 落点而不分发。安装器只探测并提示该模型档与 `reasoningEfforts` 是否已声明，不写入或覆盖。
+DeepSeek Harness 适配分发全局行为规范与 `orchestrate-model-workflow`（dsh 变体），角色分层用 dsh 模型配置（当前 profile 的 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`，旧版为 `$DSH_HOME/settings.yaml`，默认 home `~/.dsh`；本机参考 `duocai-deepseek` provider）的 `deepseek-v4.1-flash` 模型及其 `reasoningEfforts`（`low` / `high` / `max`）表达；dsh 没有角色文件机制，`agent-toolchain` 因无项目级 MCP 落点而不分发。安装器只探测并提示该模型档与 `reasoningEfforts` 是否已声明，不写入或覆盖。
 
 **macOS 或 Linux**：
 
@@ -160,8 +160,7 @@ sh ./install.sh dsh
 | [`agent-toolchain`](shared/skills/agent-toolchain/SKILL.md) | 首次接入、升级、修复、维护或审查 CodeGraph/RTK | 对目标项目进行受控接入与维护。 |
 | [`orchestrate-model-workflow`](codex-global-config/skills/orchestrate-model-workflow/SKILL.md) | 跨文件实现、复杂取证或独立验收 | 按证据和风险选择 role，并保留可核对的验证闭环。 |
 | [`project-doc-planner`](shared/skills/project-doc-planner/SKILL.md) | 新项目或大型改造的文档规划 | 可维护的项目级文档结构。 |
-| [`visual-aesthetics`](shared/skills/visual-aesthetics/SKILL.md) | 任何有可见外观的产出、修改或评审 | 视觉保底：失败模式、兜底纪律与评审动线。 |
-| [`gpt-image-2-cli`](codex-global-config/skills/gpt-image-2-cli/SKILL.md) | 需要生成或编辑图片素材 | 通过命令行调用图像生成能力。 |
+| [`visual-aesthetics`](shared/skills/visual-aesthetics/SKILL.md) | 视觉呈现是任务目标、改动对象或验收条件时 | 按需求与情境选用审美原理，依据实际呈现检查效果。 |
 
 `orchestrate-model-workflow` 是四变体 skill：Codex 版、ZCode 版、opencode 版与 dsh 版按宿主机制差异分离维护（[Codex](codex-global-config/skills/orchestrate-model-workflow/SKILL.md) / [ZCode](zcode-global-config/skills/orchestrate-model-workflow/SKILL.md) / [opencode](opencode-global-config/skills/orchestrate-model-workflow/SKILL.md) / [DSH](dsh-global-config/skills/orchestrate-model-workflow/SKILL.md)）。
 

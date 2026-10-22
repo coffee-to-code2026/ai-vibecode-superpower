@@ -148,7 +148,7 @@ case "$client" in
         source_config=$script_dir/codex-global-config/config.toml
         source_model_provider_settings=$script_dir/codex-global-config/model-provider-settings.toml
         client_skills=$script_dir/codex-global-config/skills
-        skill_specs='agent-toolchain:shared gpt-image-2-cli:codex project-doc-planner:shared visual-aesthetics:shared orchestrate-model-workflow:codex'
+        skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared orchestrate-model-workflow:codex'
         config_mode=toml
         roles_install=directory
         roles_dir_rel=agents/ai-vibecode-superpower
@@ -167,8 +167,8 @@ case "$client" in
         client_skills=$script_dir/zcode-global-config/skills
         skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared orchestrate-model-workflow:zcode'
         config_mode=none
-        roles_install=directory
-        roles_dir_rel=agents/ai-vibecode-superpower
+        roles_install=flat
+        roles_dir_rel=agents
         ;;
     opencode)
         client_label=opencode
@@ -272,6 +272,17 @@ manifest_hash() {
     awk -v requested="$requested_role" '$0 ~ /^[0-9a-f]{64}  [^[:space:]]+$/ && $2 == requested { print $1; found = 1 } END { if (!found) exit 1 }' "$manifest_path"
 }
 
+# md agent 平铺安装（新版 ZCode 宿主只扫描 ~/.zcode/agents 顶层），文件名以 manifest 为准并做安全校验。
+agent_manifest_names() {
+    names=$(awk '$0 ~ /^[0-9a-f]{64}  [^[:space:]]+$/ { print $2 }' "$source_manifest")
+    name_count=$(printf '%s\n' "$names" | wc -l)
+    [ "$name_count" -eq "$expected_roles" ] || die "Expected $expected_roles managed agent names"
+    for name in $names; do
+        printf '%s\n' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*\.(md|markdown)$' || die "Unsafe managed agent name: $name"
+        printf '%s\n' "$name"
+    done
+}
+
 assert_roles_toml() {
     roles_dir=${1:-$source_roles}
     manifest_path=${2:-$source_manifest}
@@ -366,20 +377,51 @@ assert_managed_roles() {
 }
 
 dsh_probe_settings() {
-    settings_path=$client_home/settings.yaml
     printf '%s\n' '检查模型分层配置 ...'
-    if [ -f "$settings_path" ]; then
-        model_ok=$(grep -c 'deepseek-v4.1-flash' "$settings_path" 2>/dev/null || true)
-        effort_ok=$(grep -c 'reasoningEfforts' "$settings_path" 2>/dev/null || true)
+    probe_hit=0
+    for probe_file in "$client_home/settings.yaml" "$client_home"/profiles/*/cordis.patch.yml; do
+        [ -f "$probe_file" ] || continue
+        model_ok=$(grep -c 'deepseek-v4.1-flash' "$probe_file" 2>/dev/null || true)
+        effort_ok=$(grep -c 'reasoningEfforts' "$probe_file" 2>/dev/null || true)
         if [ "${model_ok:-0}" != "0" ] && [ "${effort_ok:-0}" != "0" ]; then
-            printf '%s\n' '已检测到 deepseek-v4.1-flash 模型档与 reasoningEfforts 声明，分层可用。'
-        else
-            printf '%s\n' '注意：settings.yaml 未同时包含 deepseek-v4.1-flash 与 reasoningEfforts 声明。'
-            printf '%s\n' 'orchestrate-model-workflow 的角色分层需要该模型档及其 reasoningEfforts（low/high/max），请按需补充。'
+            provider_ok=$(grep -c 'duocai-deepseek' "$probe_file" 2>/dev/null || true)
+            if [ "${provider_ok:-0}" != "0" ]; then
+                provider_note='provider duocai-deepseek'
+            else
+                provider_note='未声明 duocai-deepseek provider'
+            fi
+            printf '已检测到 %s 的 deepseek-v4.1-flash 模型档与 reasoningEfforts 声明（%s），分层可用。\n' "$probe_file" "$provider_note"
+            probe_hit=1
         fi
-    else
-        printf '未找到 %s。模型分层请按需在 DSH 配置中声明 deepseek-v4.1-flash 与 reasoningEfforts。\n' "$settings_path"
+    done
+    if [ "$probe_hit" -eq 0 ]; then
+        printf '%s\n' '注意：未在 settings.yaml 或 profiles/<profile>/cordis.patch.yml 中找到同时包含 deepseek-v4.1-flash 与 reasoningEfforts 的声明。'
+        printf '%s\n' 'orchestrate-model-workflow 的角色分层需要该模型档及其 reasoningEfforts（low/high/max），请按需补充。'
     fi
+}
+
+# 已安装状态的平铺校验：agents 根目录可能含用户自建文件，只按 manifest 逐文件核对。
+assert_installed_agents_flat() {
+    agents_dir=$1
+    for agent_name in $(agent_manifest_names); do
+        agent_path=$agents_dir/$agent_name
+        [ -f "$agent_path" ] || die "Managed agent file missing: $agent_path"
+        expected_hash=$(manifest_hash "$agent_name") || die "Missing agent hash: $agent_name"
+        [ "$expected_hash" = "$(normalized_lf_sha256 "$agent_path")" ] || die "Agent hash mismatch: $agent_name"
+    done
+}
+
+# legacy 子目录探测：用 return 而非 die，允许在 if 条件上下文安全失败。
+legacy_dir_matches_manifest() {
+    probe_dir=$1
+    [ "$(wc -l < "$source_manifest")" -eq "$expected_roles" ] || return 1
+    for probe_name in $(agent_manifest_names); do
+        probe_path=$probe_dir/$probe_name
+        [ -f "$probe_path" ] || return 1
+        probe_expected=$(manifest_hash "$probe_name") || return 1
+        [ "$probe_expected" = "$(normalized_lf_sha256 "$probe_path")" ] || return 1
+    done
+    return 0
 }
 
 assert_safe_toml_merge_input() {
@@ -591,8 +633,23 @@ fi
 if [ "$config_mode" = opencode-json ] && ! path_exists "$client_home/opencode.json"; then
     assert_target "$client_home/opencode.json" file || die "Unsafe install target: $client_home/opencode.json"
 fi
+legacy_agents_managed=0
+legacy_agents_dir=
 if [ "$roles_install" = directory ]; then
     assert_target "$client_home/$roles_dir_rel" directory || die "Unsafe install target: $client_home/$roles_dir_rel"
+elif [ "$roles_install" = flat ]; then
+    for agent_name in $(agent_manifest_names); do
+        assert_target "$client_home/$roles_dir_rel/$agent_name" file || die "Unsafe install target: $client_home/$roles_dir_rel/$agent_name"
+    done
+    legacy_agents_dir=$client_home/$roles_dir_rel/ai-vibecode-superpower
+    if [ -d "$legacy_agents_dir" ]; then
+        if legacy_dir_matches_manifest "$legacy_agents_dir"; then
+            assert_target "$legacy_agents_dir" directory || die "Unsafe install target: $legacy_agents_dir"
+            legacy_agents_managed=1
+        else
+            printf '%s\n' "Warning: legacy managed agent directory does not match the manifest; left untouched: $legacy_agents_dir" >&2
+        fi
+    fi
 elif [ "$roles_install" = files ]; then
     for role_path in "$source_roles"/*.md; do
         [ -f "$role_path" ] || die "Missing managed agent: $role_path"
@@ -603,7 +660,7 @@ for skill_spec in $skill_specs; do
     assert_target "$client_home/skills/${skill_spec%%:*}" directory || die "Unsafe install target: $client_home/skills/${skill_spec%%:*}"
 done
 containers="$client_home/skills $client_home/backups"
-if [ "$roles_install" = directory ]; then containers="$containers $client_home/agents"; fi
+if [ "$roles_install" = directory ] || [ "$roles_install" = flat ]; then containers="$containers $client_home/agents"; fi
 if [ "$roles_install" = files ]; then containers="$containers $client_home/agent"; fi
 for container_path in $containers; do
     assert_directory_container "$container_path" || die "Unsafe managed container: $container_path"
@@ -673,12 +730,16 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 mkdir -p -- "$stage_dir/state/backed-up" "$stage_dir/state/install-started" "$stage_dir/skills"
-if [ "$roles_install" != none ]; then mkdir -p -- "$stage_dir/agents/ai-vibecode-superpower"; fi
+case "$roles_install" in
+    directory|files) mkdir -p -- "$stage_dir/agents/ai-vibecode-superpower" ;;
+    flat) mkdir -p -- "$stage_dir/agents" ;;
+esac
 cp "$source_instructions" "$stage_dir/AGENTS.md"
 cp -R "$source_docs" "$stage_dir/docs"
 cp -R "$source_system_docs" "$stage_dir/docs/system"
 case "$roles_install" in
     directory) cp -R "$source_roles" "$stage_dir/agents/" ;;
+    flat) for agent_name in $(agent_manifest_names); do cp "$source_roles/$agent_name" "$stage_dir/agents/$agent_name"; done ;;
     files) cp "$source_roles"/*.md "$stage_dir/agents/ai-vibecode-superpower/" ;;
 esac
 for skill_spec in $skill_specs; do cp -R "$(skill_source_dir "$skill_spec")" "$stage_dir/skills/"; done
@@ -696,7 +757,10 @@ fi
 if [ "$config_mode" = opencode-json ] && ! path_exists "$client_home/opencode.json"; then
     cp "$config_source" "$stage_dir/opencode.json"
 fi
-if [ "$roles_install" != none ]; then assert_managed_roles "$stage_dir/agents/ai-vibecode-superpower" "$source_manifest"; fi
+case "$roles_install" in
+    directory|files) assert_managed_roles "$stage_dir/agents/ai-vibecode-superpower" "$source_manifest" ;;
+    flat) assert_managed_roles "$stage_dir/agents" "$source_manifest" ;;
+esac
 escaped_home=$(printf '%s' "$client_home" | sed 's/[\\&|]/\\&/g')
 file_list=$stage_dir/files.list
 find "$stage_dir" -type f \( -name '*.md' -o -name '*.toml' -o -name '*.txt' \) -print > "$file_list" || die 'Could not enumerate staged text files.'
@@ -720,6 +784,13 @@ fi
 printf 'docs\t%s\t%s\tdirectory\treplace\n' "$client_home/docs" "$stage_dir/docs" >> "$manifest"
 if [ "$roles_install" = directory ]; then
     printf '%s\t%s\t%s\tdirectory\treplace\n' "$roles_dir_rel" "$client_home/$roles_dir_rel" "$stage_dir/agents/ai-vibecode-superpower" >> "$manifest"
+elif [ "$roles_install" = flat ]; then
+    for agent_name in $(agent_manifest_names); do
+        printf '%s/%s\t%s\t%s\tfile\treplace\n' "$roles_dir_rel" "$agent_name" "$client_home/$roles_dir_rel/$agent_name" "$stage_dir/agents/$agent_name" >> "$manifest"
+    done
+    if [ "$legacy_agents_managed" -eq 1 ]; then
+        printf '%s/ai-vibecode-superpower\t%s\t-\tdirectory\tbackup-remove\n' "$roles_dir_rel" "$legacy_agents_dir" >> "$manifest"
+    fi
 elif [ "$roles_install" = files ]; then
     for role_path in "$source_roles"/*.md; do
         role_name=$(basename "$role_path")
@@ -751,11 +822,23 @@ while IFS="$(printf '\t')" read -r target_name target_path candidate_path target
         assert_path_chain "$target_path" || die "Unsafe install destination: $target_path"
         mkdir -p -- "$(dirname -- "$target_path")"
         mv -- "$candidate_path" "$target_path"
+    elif [ "$target_operation" = backup-remove ]; then
+        if path_exists "$target_path"; then
+            [ -n "$backup_dir" ] || die "Existing target has no backup directory: $target_path"
+            backup_path=$backup_dir/$target_name
+            mkdir -p -- "$(dirname -- "$backup_path")"
+            mv -- "$target_path" "$backup_path"
+            mark_state backed-up "$target_name"
+        fi
     fi
 done < "$manifest"
 role_strict=1
 [ "$roles_install" = files ] && role_strict=0
-if [ "$roles_install" != none ]; then assert_managed_roles "$client_home/$roles_dir_rel" "$source_manifest" "$role_strict"; fi
+if [ "$roles_install" = flat ]; then
+    assert_installed_agents_flat "$client_home/$roles_dir_rel"
+elif [ "$roles_install" != none ]; then
+    assert_managed_roles "$client_home/$roles_dir_rel" "$source_manifest" "$role_strict"
+fi
 completed=1
 printf '%s\n' "$client_label configuration installed in: $client_home"
 if [ "$roles_install" = none ]; then

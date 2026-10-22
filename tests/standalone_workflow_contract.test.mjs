@@ -122,13 +122,9 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   assert.match(text, /默认并行优先/);
   assert.match(text, /不应只交给单个 agent 串行执行/);
   assert.match(text, /无法安全拆分、拆分成本高于收益或当前工具受限时，才使用单 agent/);
-  assert.match(text, /fallback 仅对本次派发生效，是临时且可重新评估的选择/);
+  assert.match(text, /fallback 仅对本次派发生效/);
   assert.match(text, /职责、权限和验收能力等价的 fallback/);
-  assert.match(text, /无法证明等价时停止并报告/);
-  assert.match(text, /恢复后优先回到原始 role/);
-  assert.match(text, /若原始职责允许同等选择，再优先选择可用的 Luna/);
-  assert.match(text, /按功能、模块或文件形成非重叠区域/);
-  assert.match(text, /只能修改事先分配的最小范围/);
+  assert.match(text, /子代理只能修改分配范围/);
   assert.match(text, /共享部分按必要顺序处理/);
   assert.match(text, /边界清晰的工作保持并行/);
   assert.match(text, /不再等待该 agent 或原样重复派发/);
@@ -199,12 +195,15 @@ test('zcode workflow skill variant keeps the stages and drops codex-only mechani
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
   for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
   for (const role of zcodeRoleNames) assert.match(text, new RegExp(`\\b${role.replace(/\./g, '\\.')}\\b`));
-  assert.match(text, /subagent_type/);
+  assert.match(text, /角色经 Agent 工具的 `subagent_type` 按名称派发/);
   assert.match(text, /<ZCODE_HOME>/);
+  assert.match(text, /宿主只扫描该层，子目录不参与发现/);
+  assert.doesNotMatch(text, /agents\/ai-vibecode-superpower\//);
   assert.match(text, /模型_版本_类型_思考档/);
   assert.match(text, /默认并行优先/);
-  assert.match(text, /fallback 仅对本次派发生效，是临时且可重新评估的选择/);
+  assert.match(text, /fallback 仅对本次派发生效/);
   assert.match(text, /不得把写入任务派给只读角色/);
+  assert.match(text, /职责、权限和验收能力等价的 fallback/);
   assert.match(text, /风险与回滚、验收、验证、停止条件/);
   assert.match(text, /等价替代只有向上替补/);
   assert.match(text, /子代理分发最多 1 层/);
@@ -568,8 +567,9 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
     assert.doesNotMatch(installedSkill, /<ZCODE_HOME>/);
-    const agentFiles = (await readdir(path.join(zcodeHome, 'agents', 'ai-vibecode-superpower'))).filter((name) => name.endsWith('.md'));
-    assert.equal(agentFiles.length, 5);
+    const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
+    for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
+    assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 5);
     const docsReadme = await readFile(path.join(zcodeHome, 'docs', 'README.md'), 'utf8');
     assert.match(docsReadme, /ZCode 全局参考文档/);
     const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
@@ -602,8 +602,9 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
     assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
     assert.doesNotMatch(installedSkill, /<ZCODE_HOME>/);
     await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'));
-    const agentFiles = (await readdir(path.join(zcodeHome, 'agents', 'ai-vibecode-superpower'))).filter((name) => name.endsWith('.md'));
-    assert.equal(agentFiles.length, 5);
+    const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
+    for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
+    assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 5);
     const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
     for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
       assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
@@ -761,6 +762,7 @@ test('dsh sources do not leak other hosts placeholders or model ids', async () =
 test('merged installers statically register the opencode and dsh clients', async () => {
   const sh = await readFile(posixInstaller, 'utf8');
   for (const pattern of [
+    'roles_install=flat', 'roles_dir_rel=agents', 'legacy_dir_matches_manifest', 'agent_manifest_names',
     'client_label=opencode', 'home_env=OPENCODE_HOME', 'default_home=\\.config/opencode',
     'placeholder=OPENCODE_HOME', 'role_kind=md_opencode', 'expected_roles=12',
     'config_mode=opencode-json', 'roles_install=files', 'roles_dir_rel=agent',
@@ -769,6 +771,7 @@ test('merged installers statically register the opencode and dsh clients', async
   ]) assert.match(sh, new RegExp(pattern));
   const ps = await readFile(powerInstaller, 'utf8');
   for (const pattern of [
+    "RolesInstall = 'flat'", "RolesRel = 'agents'", "Test-LegacyAgentDir", "Get-ManagedAgentNames",
     "RoleKind = 'mdopencode'", "ConfigMode = 'opencode-json'", "RolesInstall = 'files'", "RolesRel = 'agent'",
     "RoleKind = 'none'", "ConfigMode = 'dsh-probe'", "RolesInstall = 'none'",
     "Get-Command dsh"
@@ -829,6 +832,73 @@ test('POSIX dsh installer deploys the workflow skill and probes settings.yaml re
     const agents = await readFile(path.join(dshHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<DSH_HOME>|\$DSH_HOME/);
     assert.equal(await readFile(path.join(dshHome, 'settings.yaml'), 'utf8'), settings);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('POSIX dsh installer detects the deepseek flash tier in a profile patch and names the provider', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  const root = await mkdtemp(path.join(repository, '.dsh-patch-contract-'));
+  const fakeBin = path.join(root, 'bin');
+  const dshHome = path.join(root, '.dsh');
+  const patchPath = path.join(dshHome, 'profiles', 'web', 'cordis.patch.yml');
+  try {
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(path.join(fakeBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await mkdir(path.dirname(patchPath), { recursive: true });
+    const patch = [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      duocai-deepseek:',
+      '        displayName: Duocai',
+      '        models:',
+      '          - id: deepseek-v4.1-flash',
+      '            reasoningEfforts: { off: null, low: low, high: high, max: max }',
+      ''
+    ].join('\n');
+    await writeFile(patchPath, patch);
+    const result = await runResult(shell, ['install.sh', 'dsh'], {
+      cwd: repository,
+      env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DSH_HOME: posixHome(dshHome) },
+    });
+    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.match(output, /分层可用/);
+    assert.match(output, /duocai-deepseek/);
+    assert.equal(await readFile(patchPath, 'utf8'), patch);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('POSIX zcode installer flattens a legacy managed agent directory into the backup', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  const root = await mkdtemp(path.join(repository, '.zcode-legacy-contract-'));
+  const zcodeHome = path.join(root, '.zcode');
+  const legacyDir = path.join(zcodeHome, 'agents', 'ai-vibecode-superpower');
+  try {
+    await mkdir(legacyDir, { recursive: true });
+    for (const role of zcodeRoleNames) {
+      await writeFile(path.join(legacyDir, `${role}.md`), await readFile(path.join(zcodeRoles, `${role}.md`), 'utf8'));
+    }
+    const result = await runResult(shell, ['install.sh', 'zcode'], {
+      cwd: repository,
+      env: { ...process.env, ZCODE_HOME: posixHome(zcodeHome) },
+    });
+    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    const agentEntries = await readdir(path.join(zcodeHome, 'agents'), { withFileTypes: true });
+    const flatAgents = agentEntries.filter((entry) => entry.isFile() && entry.name.endsWith('.md')).map((entry) => entry.name).sort();
+    assert.deepEqual(flatAgents, zcodeRoleNames.map((role) => `${role}.md`).sort());
+    assert.equal(agentEntries.filter((entry) => entry.isDirectory()).length, 0, 'legacy agent subdirectory should be removed');
+    const backupRoot = path.join(zcodeHome, 'backups');
+    const backupDirs = await readdir(backupRoot);
+    assert.equal(backupDirs.length, 1);
+    const backedUpLegacy = path.join(backupRoot, backupDirs[0], 'agents', 'ai-vibecode-superpower');
+    assert.deepEqual((await readdir(backedUpLegacy)).sort(), zcodeRoleNames.map((role) => `${role}.md`).sort());
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -918,7 +988,7 @@ test('POSIX all client deploys all four homes sequentially with per-client trans
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout + '\n' + result.stderr, /四个客户端均已安装完成/);
     assert.match(await readFile(path.join(codexHome, 'config.toml'), 'utf8'), /^model = "gpt-6\.1-sol"/m);
-    assert.equal((await readdir(path.join(zcodeHome, 'agents', 'ai-vibecode-superpower'))).filter((name) => name.endsWith('.md')).length, 5);
+    assert.equal((await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md')).length, 5);
     assert.equal((await readdir(path.join(opencodeHome, 'agent'))).filter((name) => name.endsWith('.md')).length, 12);
     assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /merge-ai\/deepseek-v4-flash/);
     assert.ok((await readdir(path.join(dshHome, 'skills'))).includes('orchestrate-model-workflow'));

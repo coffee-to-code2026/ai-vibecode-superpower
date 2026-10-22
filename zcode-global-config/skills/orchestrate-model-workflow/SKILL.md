@@ -27,7 +27,7 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 
 ## 角色选择
 
-角色定义的权威来源是 `<ZCODE_HOME>/agents/ai-vibecode-superpower/`（name、description、model、thoughtLevel、tools）。角色经 Agent 工具的 `subagent_type` 按名称派发。
+角色定义的权威来源是 `<ZCODE_HOME>/agents/` 顶层（name、description、model、thoughtLevel、tools）；新版 ZCode 宿主只扫描该层，子目录不参与发现。角色经 Agent 工具的 `subagent_type` 按名称派发。
 
 角色命名格式为 `模型_版本_类型_思考档`（如 `glm_5.3_flash_low`），名称本身标明模型与档位；该格式跨客户端统一，未来移植到其他客户端时沿用同一公式，只替换模型与档位取值。
 
