@@ -9,19 +9,16 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const globalAgents = path.join(repository, 'codex-global-config', 'AGENTS.md');
-const skill = path.join(repository, 'codex-global-config', 'skills', 'orchestrate-model-workflow', 'SKILL.md');
-const skillInterface = path.join(repository, 'codex-global-config', 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml');
-const roles = path.join(repository, 'codex-global-config', 'agents', 'ai-vibecode-superpower');
-const manifest = path.join(repository, 'codex-global-config', 'agents', 'ai-vibecode-superpower.sha256');
+const baseAgents = path.join(repository, 'shared', 'global-instructions.md');
+const skillBase = path.join(repository, 'shared', 'skills', 'orchestrate-model-workflow', 'SKILL.md');
+const skillInterface = path.join(repository, 'codex-global-config', 'skill-assets', 'orchestrate-model-workflow', 'agents', 'openai.yaml');
+const presetsRoot = path.join(repository, 'shared', 'roles', 'presets');
+const presetManifest = path.join(repository, 'shared', 'roles', 'presets.sha256');
+const presetGptRoles = path.join(presetsRoot, 'gpt', 'roles');
 const posixInstaller = path.join(repository, 'install.sh');
 const powerInstaller = path.join(repository, 'install.ps1');
 const ripgrepDoc = path.join(repository, 'shared', 'docs', 'system', 'rg.md');
-const zcodeAgents = path.join(repository, 'zcode-global-config', 'AGENTS.md');
 const zcodeDocsReadme = path.join(repository, 'zcode-global-config', 'docs', 'README.md');
-const zcodeSkill = path.join(repository, 'zcode-global-config', 'skills', 'orchestrate-model-workflow', 'SKILL.md');
-const zcodeRoles = path.join(repository, 'zcode-global-config', 'agents', 'ai-vibecode-superpower');
-const zcodeManifest = path.join(repository, 'zcode-global-config', 'agents', 'ai-vibecode-superpower.sha256');
 const zcodePosixInstaller = path.join(repository, 'install.sh');
 const zcodeRoleNames = [
   'glm_5.3_flash_low', 'glm_5.3_flash_high', 'glm_5.3_flash_max', 'glm_5.3_high', 'glm_5.3_max'
@@ -45,6 +42,13 @@ const run = promisify(execFile);
 
 function normalizedHash(buffer) {
   return crypto.createHash('sha256').update(buffer.toString('utf8').replaceAll('\r\n', '\n')).digest('hex');
+}
+
+function markdownSection(text, heading) {
+  const start = text.indexOf(`## ${heading}`);
+  assert.notEqual(start, -1, `missing section: ${heading}`);
+  const end = text.indexOf('\n## ', start + 3);
+  return text.slice(start, end === -1 ? undefined : end);
 }
 
 async function runResult(command, args, options) {
@@ -71,17 +75,86 @@ function posixHome(codexHome) {
   return path.relative(repository, codexHome).split(path.sep).join('/');
 }
 
-const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'visual-aesthetics'];
+const sharedSkillNames = ['agent-toolchain', 'project-doc-planner', 'visual-aesthetics', 'deep-dive-review', 'test-strategy', 'security-audit'];
 
-async function assertSharedSkillsDeployed(skillsDir) {
-  for (const name of sharedSkillNames) {
+async function assertSharedSkillsDeployed(skillsDir, client) {
+  for (const name of [...sharedSkillNames, 'orchestrate-model-workflow']) {
     assert.match(await readFile(path.join(skillsDir, name, 'SKILL.md'), 'utf8'), /^---/);
   }
   assert.match(await readFile(path.join(skillsDir, 'visual-aesthetics', 'references', 'design-principles.md'), 'utf8'), /^# /);
+  const deepDiveDir = path.join(skillsDir, 'deep-dive-review');
+  const sourceDeepDiveDir = path.join(repository, 'shared', 'skills', 'deep-dive-review');
+  const deepDiveRefs = ['attack-matrix.md', 'attacker-brief.md', 'ledger-template.md', 'review-round.md', 'verifier-protocol.md'];
+  const deepDiveSkill = await readFile(path.join(deepDiveDir, 'SKILL.md'), 'utf8');
+  assert.equal(deepDiveSkill, await readFile(path.join(sourceDeepDiveDir, 'SKILL.md'), 'utf8'));
+  for (const ref of deepDiveRefs) {
+    assert.ok(deepDiveSkill.includes(`](references/${ref})`), `deep-dive-review must link references/${ref}`);
+    assert.equal(await readFile(path.join(deepDiveDir, 'references', ref), 'utf8'),
+      await readFile(path.join(sourceDeepDiveDir, 'references', ref), 'utf8'), `installed deep-dive reference: ${ref}`);
+  }
+  const strategySkill = await readFile(path.join(skillsDir, 'test-strategy', 'SKILL.md'), 'utf8');
+  const expectedRefs = (await readdir(path.join(repository, 'shared', 'skills', 'test-strategy', 'references')))
+    .filter((name) => name.endsWith('.md')).sort();
+  const installedRefs = (await readdir(path.join(skillsDir, 'test-strategy', 'references')))
+    .filter((name) => name.endsWith('.md')).sort();
+  assert.deepEqual(installedRefs, expectedRefs, 'test-strategy references must be installed exactly');
+  for (const ref of expectedRefs) {
+    assert.match(strategySkill, new RegExp(ref.replace('.', '\\.')), `test-strategy must link ${ref}`);
+    const content = await readFile(path.join(skillsDir, 'test-strategy', 'references', ref), 'utf8');
+    assert.match(content, /^# /, `reference must have a heading: ${ref}`);
+    assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
+    assert.doesNotMatch(content, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/, `reference must stay host-agnostic: ${ref}`);
+  }
+  const auditSkill = await readFile(path.join(skillsDir, 'security-audit', 'SKILL.md'), 'utf8');
+  const auditRefs = (await readdir(path.join(repository, 'shared', 'skills', 'security-audit', 'references')))
+    .filter((name) => name.endsWith('.md')).sort();
+  const installedAuditRefs = (await readdir(path.join(skillsDir, 'security-audit', 'references')))
+    .filter((name) => name.endsWith('.md')).sort();
+  assert.deepEqual(installedAuditRefs, auditRefs, 'security-audit references must be installed exactly');
+  for (const ref of auditRefs) {
+    assert.match(auditSkill, new RegExp(ref.replace('.', '\\.')), `security-audit must link ${ref}`);
+    const content = await readFile(path.join(skillsDir, 'security-audit', 'references', ref), 'utf8');
+    assert.match(content, /^# /, `reference must have a heading: ${ref}`);
+    assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
+    assert.doesNotMatch(content, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/, `reference must stay host-agnostic: ${ref}`);
+  }
+  for (const name of ['test-strategy', 'security-audit']) {
+    const assetPath = path.join(skillsDir, name, 'agents', 'openai.yaml');
+    if (client === 'codex') {
+      const asset = await readFile(assetPath, 'utf8');
+      assert.match(asset, /display_name:/);
+      assert.match(asset, new RegExp(`default_prompt:.*\\$${name}`));
+      assert.match(asset, /allow_implicit_invocation:\s*true/);
+    } else {
+      await assert.rejects(readFile(assetPath), { code: 'ENOENT' });
+    }
+  }
+}
+
+async function seedZcodeSkills(zcodeHome) {
+  for (const [name, content] of [['test-strategy', 'old managed skill\n'], ['private-sentinel', 'private skill\n']]) {
+    const dir = path.join(zcodeHome, 'skills', name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'SKILL.md'), content);
+  }
+}
+
+async function assertZcodeSkillsPreserved(zcodeHome) {
+  assert.equal(await readFile(path.join(zcodeHome, 'skills', 'private-sentinel', 'SKILL.md'), 'utf8'), 'private skill\n');
+  const backups = await readdir(path.join(zcodeHome, 'backups'));
+  const contents = await Promise.all(backups.map(async (backup) => {
+    try {
+      return await readFile(path.join(zcodeHome, 'backups', backup, 'skills', 'test-strategy', 'SKILL.md'), 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }));
+  assert.ok(contents.includes('old managed skill\n'), 'previous managed skill must be backed up');
 }
 
 test('global behavior rules do not hard-code obsolete host tool protocols', async () => {
-  const text = await readFile(globalAgents, 'utf8');
+  const text = await readFile(baseAgents, 'utf8');
   assert.doesNotMatch(text, /^## 工具调用契约$/m);
   for (const obsolete of [
     'functions.wait', 'functions.exec', 'collaboration.wait_agent',
@@ -90,24 +163,13 @@ test('global behavior rules do not hard-code obsolete host tool protocols', asyn
   assert.match(text, /保持正常语义/);
   assert.match(text, /不静默降级或改变业务行为/);
   assert.match(text, /按影响范围验证/);
-});
-
-test('four host AGENTS.md variants carry the same shared behavior gates', async () => {
-  const files = [
-    globalAgents,
-    zcodeAgents,
-    path.join(repository, 'opencode-global-config', 'AGENTS.md'),
-    path.join(repository, 'dsh-global-config', 'AGENTS.md')
-  ];
-  const sharedGates = ['先根治、再最小化改动', '功能不设开关', '文档先行', '遵守文首的全局仲裁边界'];
-  for (const file of files) {
-    const text = await readFile(file, 'utf8');
-    for (const gate of sharedGates) assert.ok(text.includes(gate), `missing shared gate "${gate}" in: ${file}`);
-  }
+  assert.match(text, /test-strategy/);
+  assert.match(text, /test double/);
+  assert.match(text, /project-doc-planner/);
 });
 
 test('standalone workflow skill has the five behavior stages and no obsolete protocol terms', async () => {
-  const text = await readFile(skill, 'utf8');
+  const text = await readFile(skillBase, 'utf8');
   assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
   for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
   for (const forbidden of [
@@ -117,139 +179,204 @@ test('standalone workflow skill has the five behavior stages and no obsolete pro
   ]) {
     assert.doesNotMatch(text, new RegExp(forbidden));
   }
-  assert.match(text, /默认优先选择 Luna/);
+  assert.match(text, /默认优先选择成本最低且能胜任的取证角色/);
   assert.match(text, /风险与回滚、验收、验证、停止条件/);
   assert.match(text, /默认并行优先/);
-  assert.match(text, /不应只交给单个 agent 串行执行/);
-  assert.match(text, /无法安全拆分、拆分成本高于收益或当前工具受限时，才使用单 agent/);
-  assert.match(text, /fallback 仅对本次派发生效/);
-  assert.match(text, /职责、权限和验收能力等价的 fallback/);
-  assert.match(text, /子代理只能修改分配范围/);
+  assert.match(text, /不应只交给单个子代理串行执行/);
+  assert.match(text, /无法安全拆分、拆分成本高于收益或当前工具受限时，才使用单代理/);
+  assert.match(text, /fallback 只对本次派发生效/);
+  assert.match(text, /能胜任同一职责的角色替代/);
+  assert.match(text, /子代理只修改分配范围/);
   assert.match(text, /共享部分按必要顺序处理/);
-  assert.match(text, /边界清晰的工作保持并行/);
-  assert.match(text, /不再等待该 agent 或原样重复派发/);
-  assert.match(text, /拒绝条件已经改变时可以重新派发/);
-  assert.match(text, /拒绝不等于 role\/model 不可用，不触发 fallback/);
-  assert.match(text, /不得把写入任务派给只读 role/);
-  assert.match(text, /授权、权限、范围和责任边界均已满足时直接继续/);
-  assert.match(text, /子代理分发最多 1 层/);
+  assert.match(text, /未决选择、权限、依赖或环境问题由主代理解决/);
+  assert.match(text, /拒绝不等于角色或模型不可用，不触发 fallback/);
+  assert.match(text, /不得把写入任务派给只读角色/);
+  assert.match(text, /拒绝场景下，主代理仅在授权、权限、范围和责任边界均已满足时直接继续/);
+  assert.match(text, /角色或模型不可用时，按档位就近回退/);
+  assert.match(text, /派发一个继承当前会话模型的子代理/);
+  assert.match(text, /承担原角色职责，其余流程不变/);
+  assert.match(text, /主代理不得改为在当前会话内直接执行/);
+  assert.match(text, /恢复后回到原角色/);
+  assert.doesNotMatch(text, /spawn_agent|agent_type|subagent_type/);
   assert.doesNotMatch(text, /路径锁|并行写入安全|所有.*串行/);
-  const rolePattern = (role) => new RegExp(role.replace(/\./g, '\\.'));
-  for (const role of [
-    'gpt_6_astra_high', 'gpt_6_astra_xhigh', 'gpt_6_astra_max',
-    'gpt_6.1_sol_high', 'gpt_6.1_sol_xhigh', 'gpt_6_sol_high', 'gpt_6_sol_xhigh',
-    'gpt_6_luna_high', 'gpt_6_luna_xhigh', 'gpt_6_luna_high_executor', 'gpt_6_luna_xhigh_executor'
-  ]) assert.match(text, rolePattern(role));
-  assert.doesNotMatch('gpt_6x1_sol_high', rolePattern('gpt_6.1_sol_high'));
+  assert.match(text, /角色定义的权威来源是当前宿主实际安装的角色清单/);
+  assert.match(text, /派发前以清单为准/);
+  assert.match(text, /不假定清单之外的角色/);
+  assert.match(text, /<!-- preset-roles -->/);
+  assert.doesNotMatch(text, /gpt_6_luna|gpt_6\.1_sol|gpt_6\.1_terra|gpt_6_astra|gpt_6_sol/);
   assert.doesNotMatch(text, /gpt_5\.6|terra/);
   const interfaceText = await readFile(skillInterface, 'utf8');
   assert.match(interfaceText, /可拆任务优先多 agent 并行/);
 });
 
-test('protected execution roles keep the single-layer delegation boundary', async () => {
-  const executors = ['gpt_6_luna_high_executor', 'gpt_6_luna_xhigh_executor'];
-  for (const role of ['gpt_6.1_sol_high', 'gpt_6_sol_high']) {
-    const text = await readFile(path.join(roles, `${role}.toml`), 'utf8');
-    assert.match(text, /不得派生子 agent/);
-    assert.doesNotMatch(text, /可直接委派的执行子节点/);
-    for (const executor of executors) assert.doesNotMatch(text, new RegExp(executor));
-  }
-  for (const role of ['gpt_6_sol_high', 'gpt_6_sol_xhigh']) {
-    const text = await readFile(path.join(roles, `${role}.toml`), 'utf8');
-    assert.match(text, /仅在 `gpt_6\.1_sol_(?:high|xhigh)` 角色或 gpt-6\.1-sol 模型已确认不可用时/u);
-  }
-  for (const executor of executors) {
-    const text = await readFile(path.join(roles, `${executor}.toml`), 'utf8');
-    assert.match(text, /只接受主代理的直接委派/);
-    assert.doesNotMatch(text, /gpt_6\.1_sol_high/);
-    assert.match(text, /派生子 agent/);
-  }
+test('terra write tiers delegate simple writes to the luna_max leaf executor', async () => {
+  const terraMax = await readFile(path.join(presetGptRoles, 'terra_max.md'), 'utf8');
+  const delegation = terraMax.match(/可直接委派的执行子节点仅限 ([^；。]+)/u);
+  assert.ok(delegation, 'terra_max must list its permitted execution children');
+  assert.equal(delegation[1], '`{{role:luna_max}}`');
+  const lunaMax = await readFile(path.join(presetGptRoles, 'luna_max.md'), 'utf8');
+  const accepted = lunaMax.match(/只接受([^。]+)的直接委派/u);
+  assert.ok(accepted, 'luna_max must define its direct-delegation boundary');
+  const acceptedWriters = Array.from(accepted[1].matchAll(/\{\{role:([^}]+)\}\}/gu), (match) => match[1]).sort();
+  assert.deepEqual(acceptedWriters, ['terra_high', 'terra_max', 'terra_xhigh'].sort(), 'luna_max must accept exactly the terra write tiers');
+  assert.match(accepted[1], /主代理/);
+  assert.doesNotMatch(accepted[1], /sol/);
 });
 
-test('codex config caps subagent distribution at a single layer', async () => {
-  const text = await readFile(path.join(repository, 'codex-global-config', 'config.toml'), 'utf8');
-  assert.match(text, /^max_depth = 1$/m);
-});
-
-test('all eleven managed roles remain hash-addressed with model routing fields', async () => {
-  const lines = (await readFile(manifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 11);
+test('the preset manifest covers every source file of all built-in presets', async () => {
+  const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
+  assert.equal(lines.length, 35);
   const entries = new Map(lines.map((line) => {
-    const match = line.trim().match(/^([0-9a-f]{64})\s+([^\s]+)$/);
-    assert.ok(match, `invalid manifest line: ${line}`);
-    return [match[1], match[2]];
-  }));
-  const files = (await readdir(roles)).filter((name) => name.endsWith('.toml')).sort();
-  assert.equal(files.length, 11);
-  for (const file of files) {
-    const source = await readFile(path.join(roles, file));
-    assert.ok([...entries].some(([hash, name]) => name === file && hash === normalizedHash(source)));
-    const text = source.toString('utf8');
-    for (const key of ['name', 'model', 'model_reasoning_effort', 'sandbox_mode']) assert.match(text, new RegExp(`^${key}\\s*=`, 'm'));
-    assert.doesNotMatch(text, /workflow_controller|workflow_|claim_id|audit-context|review_history_digest/);
-  }
-});
-
-test('zcode workflow skill variant keeps the stages and drops codex-only mechanics', async () => {
-  const text = await readFile(zcodeSkill, 'utf8');
-  assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-  for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
-  for (const role of zcodeRoleNames) assert.match(text, new RegExp(`\\b${role.replace(/\./g, '\\.')}\\b`));
-  assert.match(text, /角色经 Agent 工具的 `subagent_type` 按名称派发/);
-  assert.match(text, /<ZCODE_HOME>/);
-  assert.match(text, /宿主只扫描该层，子目录不参与发现/);
-  assert.doesNotMatch(text, /agents\/ai-vibecode-superpower\//);
-  assert.match(text, /模型_版本_类型_思考档/);
-  assert.match(text, /默认并行优先/);
-  assert.match(text, /fallback 仅对本次派发生效/);
-  assert.match(text, /不得把写入任务派给只读角色/);
-  assert.match(text, /职责、权限和验收能力等价的 fallback/);
-  assert.match(text, /风险与回滚、验收、验证、停止条件/);
-  assert.match(text, /等价替代只有向上替补/);
-  assert.match(text, /子代理分发最多 1 层/);
-  for (const forbidden of [
-    'CODEX_HOME', 'coordinator_thread_id', 'gpt-5\\.6', 'sandbox_mode', 'avsp_'
-  ]) assert.doesNotMatch(text, new RegExp(forbidden));
-});
-
-test('all five managed zcode agents stay hash-addressed with model routing frontmatter', async () => {
-  const expectedAllocation = {
-    'glm_5.3_flash_low.md': { model: 'deepseek-v4-flash-0731', thoughtLevel: 'low' },
-    'glm_5.3_flash_high.md': { model: 'deepseek-v4-flash-0731', thoughtLevel: 'high' },
-    'glm_5.3_flash_max.md': { model: 'deepseek-v4-flash-0731', thoughtLevel: 'max' },
-    'glm_5.3_high.md': { model: 'deepseek-v4-flash-0731', thoughtLevel: 'high' },
-    'glm_5.3_max.md': { model: 'deepseek-v4-flash-0731', thoughtLevel: 'max' }
-  };
-  const lines = (await readFile(zcodeManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 5);
-  const entries = new Map(lines.map((line) => {
-    const match = line.trim().match(/^([0-9a-f]{64})\s+([^\s]+)$/);
-    assert.ok(match, `invalid zcode manifest line: ${line}`);
+    const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
+    assert.ok(match, `invalid preset manifest line: ${line}`);
     return [match[2], match[1]];
   }));
-  const files = (await readdir(zcodeRoles)).filter((name) => name.endsWith('.md')).sort();
-  assert.equal(files.length, 5);
-  for (const file of files) {
-    const source = await readFile(path.join(zcodeRoles, file));
-    assert.equal(entries.get(file), normalizedHash(source), `zcode manifest hash mismatch: ${file}`);
-    const text = source.toString('utf8');
-    const frontmatterEnd = text.indexOf('\n---', 3);
-    assert.ok(frontmatterEnd > 0, `zcode agent frontmatter unterminated: ${file}`);
-    const frontmatter = text.slice(0, frontmatterEnd);
-    for (const key of ['name', 'description', 'model', 'thoughtLevel']) assert.match(frontmatter, new RegExp(`^${key}:`, 'm'));
-    const expected = expectedAllocation[file];
-    assert.ok(expected, `unexpected zcode agent file: ${file}`);
-    assert.match(frontmatter, new RegExp(`^model: ${expected.model.replace(/\./g, '\\.')}$`, 'm'), `model allocation mismatch: ${file}`);
-    assert.match(frontmatter, new RegExp(`^thoughtLevel: ${expected.thoughtLevel}$`, 'm'), `thoughtLevel allocation mismatch: ${file}`);
-    assert.match(frontmatter, new RegExp(`^name: ${path.basename(file, '.md').replace(/\./g, '\\.')}$`, 'm'));
+  for (const preset of ['glm', 'gpt', 'ds']) {
+    const presetFile = path.join(presetsRoot, preset, 'preset.toml');
+    assert.equal(entries.get(`${preset}/preset.toml`), normalizedHash(await readFile(presetFile)), `preset manifest hash mismatch: ${preset}/preset.toml`);
+    const roleDir = path.join(presetsRoot, preset, 'roles');
+    for (const file of (await readdir(roleDir)).filter((name) => name.endsWith('.md')).sort()) {
+      const rel = `${preset}/roles/${file}`;
+      assert.equal(entries.get(rel), normalizedHash(await readFile(path.join(roleDir, file))), `preset manifest hash mismatch: ${rel}`);
+    }
   }
-  const lowBody = await readFile(path.join(zcodeRoles, 'glm_5.3_flash_low.md'), 'utf8');
-  assert.match(lowBody, /建议升级到 `glm_5\.3_flash_high` 取证/);
 });
 
-test('zcode sources do not leak codex placeholders or model ids', async () => {
-  const files = [zcodeAgents, zcodeDocsReadme, zcodeSkill, ...((await readdir(zcodeRoles)).filter((name) => name.endsWith('.md')).map((name) => path.join(zcodeRoles, name)))];
-  for (const file of files) {
+test('all twelve gpt preset roles carry model routing fields', async () => {
+  const expectedAllocation = {
+    luna_medium: { model: 'gpt-6-luna', nativeEffort: 'medium' },
+    luna_high: { model: 'gpt-6-luna', effort: 'deep' },
+    luna_xhigh: { model: 'gpt-6-luna', nativeEffort: 'xhigh' },
+    luna_max: { model: 'gpt-6-luna', effort: 'max', readonly: 'false' },
+    terra_high: { model: 'gpt-6.1-terra', effort: 'deep', readonly: 'false' },
+    terra_xhigh: { model: 'gpt-6.1-terra', nativeEffort: 'xhigh', readonly: 'false' },
+    terra_max: { model: 'gpt-6.1-terra', effort: 'max', readonly: 'false' },
+    sol_high: { model: 'gpt-6.1-sol', effort: 'deep' },
+    sol_xhigh: { model: 'gpt-6.1-sol', nativeEffort: 'xhigh' },
+    astra_high: { model: 'gpt-6-astra', effort: 'deep' },
+    astra_xhigh: { model: 'gpt-6-astra', nativeEffort: 'xhigh' },
+    astra_max: { model: 'gpt-6-astra', effort: 'max' }
+  };
+  const text = await readFile(path.join(presetsRoot, 'gpt', 'preset.toml'), 'utf8');
+  const blocks = text.split(/\[\[codex\.role\]\]/).slice(1);
+  assert.equal(blocks.length, 12);
+  const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
+  for (const [id, expected] of Object.entries(expectedAllocation)) {
+    const block = blocks.find((candidate) => field(candidate, 'id') === id);
+    assert.ok(block, `missing gpt preset role: ${id}`);
+    assert.equal(field(block, 'name'), `gpt_6${id.startsWith('sol_') || id.startsWith('terra_') ? '.1_' : '_'}${id}`, `name mismatch: ${id}`);
+    assert.ok(field(block, 'description'), `description missing: ${id}`);
+    assert.equal(field(block, 'model'), expected.model, `model mismatch: ${id}`);
+    if (expected.nativeEffort) {
+      assert.equal(field(block, 'model_reasoning_effort'), expected.nativeEffort, `native effort mismatch: ${id}`);
+      assert.doesNotMatch(block, /^effort = /m, `effort must be absent when native effort is set: ${id}`);
+    } else {
+      assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
+      assert.doesNotMatch(block, /^model_reasoning_effort = /m, `native effort must be absent when effort is set: ${id}`);
+    }
+    if (expected.readonly === 'false') assert.match(block, /^readonly = false$/m, `readonly mismatch: ${id}`);
+    else assert.match(block, /^readonly = true$/m, `readonly mismatch: ${id}`);
+  }
+});
+
+test('shared workflow skill stays free of host-specific sources', async () => {
+  const text = await readFile(skillBase, 'utf8');
+  assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
+  for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
+  for (const forbidden of [
+    'CODEX_HOME', 'ZCODE_HOME', 'agents/ai-vibecode-superpower', '顶层平铺', 'toml role', 'Agent 工具'
+  ]) {
+    assert.ok(!text.includes(forbidden), `host-specific source leaked into the shared skill: ${forbidden}`);
+  }
+  assert.doesNotMatch(text, /\{\{/);
+  assert.doesNotMatch(text, /<!-- @/);
+  for (const required of [
+    '宿主负责子代理',
+    '承担写入职责的角色',
+    '承担审核职责的角色',
+    '承担终审职责的角色',
+    '继承当前会话模型的子代理',
+    '<!-- preset-roles -->'
+  ]) {
+    assert.ok(text.includes(required), `shared skill must state: ${required}`);
+  }
+});
+
+test('skill skeletons require fresh-instance review when a role carries both duties', async () => {
+  const text = await readFile(skillBase, 'utf8');
+  assert.match(text, /复审复用承担写入职责的角色时必须派发全新实例，不得把写入实例的自述当作事实/);
+  assert.match(text, /由未参与本次写入的独立复审派发独立核对/);
+  assert.doesNotMatch(text, /由未参与写入的只读角色独立核对/);
+});
+
+test('glm preset keeps five roles with model routing and cross references', async () => {
+  const presetText = await readFile(path.join(presetsRoot, 'glm', 'preset.toml'), 'utf8');
+  assert.match(presetText, /\[zcode\]\nmodel = "account:bigmodel-individual-coding-plan\/GLM-5\.3-Flash"/);
+  const expectedAllocation = {
+    flash_low: { name: 'glm_5.3_flash_low', model: null, effort: 'basic', readonly: true },
+    flash_high: { name: 'glm_5.3_flash_high', model: null, effort: 'deep', readonly: true },
+    flash_max: { name: 'glm_5.3_flash_max', model: null, effort: 'max', readonly: false },
+    review_high: { name: 'glm_5.3_high', model: 'account:bigmodel-individual-coding-plan/GLM-5.3', effort: 'deep', readonly: true },
+    review_max: { name: 'glm_5.3_max', model: 'account:bigmodel-individual-coding-plan/GLM-5.3', effort: 'max', readonly: true }
+  };
+  const blocks = presetText.split(/\[\[zcode\.role\]\]/).slice(1);
+  assert.equal(blocks.length, 5);
+  const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
+  for (const [id, expected] of Object.entries(expectedAllocation)) {
+    const block = blocks.find((candidate) => field(candidate, 'id') === id);
+    assert.ok(block, `missing glm preset role: ${id}`);
+    assert.equal(field(block, 'name'), expected.name, `name mismatch: ${id}`);
+    assert.ok(field(block, 'description'), `description missing: ${id}`);
+    if (expected.model === null) assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
+    else assert.equal(field(block, 'model'), expected.model, `model mismatch: ${id}`);
+    assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
+    assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
+    assert.doesNotMatch(block, /^thoughtLevel = /m, `native effort must be absent: ${id}`);
+  }
+  const lowBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'flash_low.md'), 'utf8');
+  assert.match(lowBody, /建议升级到 `\{\{role:flash_high\}\}` 取证/);
+  const reviewHighBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'review_high.md'), 'utf8');
+  assert.match(reviewHighBody, /升级到 `\{\{role:review_max\}\}` 复审/);
+});
+
+test('ds preset keeps three roles on a single model with max carrying review duty', async () => {
+  const presetText = await readFile(path.join(presetsRoot, 'ds', 'preset.toml'), 'utf8');
+  assert.match(presetText, /\[zcode\]\nmodel = "account:deepseek-coding-plan\/deepseek-v4\.1-flash"/);
+  const expectedAllocation = {
+    flash_low: { name: 'ds_4.1_flash_low', effort: 'basic', readonly: true },
+    flash_high: { name: 'ds_4.1_flash_high', effort: 'deep', readonly: true },
+    flash_max: { name: 'ds_4.1_flash_max', effort: 'max', readonly: false }
+  };
+  const zcodeSection = presetText.split(/^\[opencode\]$/m)[0];
+  const blocks = zcodeSection.split(/\[\[zcode\.role\]\]/).slice(1);
+  assert.equal(blocks.length, 3);
+  const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
+  for (const [id, expected] of Object.entries(expectedAllocation)) {
+    const block = blocks.find((candidate) => field(candidate, 'id') === id);
+    assert.ok(block, `missing ds preset role: ${id}`);
+    assert.equal(field(block, 'name'), expected.name, `name mismatch: ${id}`);
+    assert.ok(field(block, 'description'), `description missing: ${id}`);
+    assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
+    assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
+    assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
+  }
+  assert.match(field(blocks.find((c) => field(c, 'id') === 'flash_max'), 'skill_desc'), /复审时派发全新实例/);
+  const lowBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_low.md'), 'utf8');
+  assert.match(lowBody, /升级到 `\{\{role:flash_high\}\}` 取证/);
+  const highBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_high.md'), 'utf8');
+  assert.match(highBody, /派发 `\{\{role:flash_max\}\}` 或主代理自行处理/);
+  const maxBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_max.md'), 'utf8');
+  assert.match(maxBody, /承担复审或终审时：始终只读/);
+  assert.match(maxBody, /复审派发必须是全新实例，不得引用或信任写入实例的自述/);
+});
+
+test('shared base and zcode sources do not leak codex placeholders or model ids', async () => {
+  const glmFiles = [baseAgents, zcodeDocsReadme, skillBase];
+  const glmDir = path.join(presetsRoot, 'glm');
+  for (const file of (await readdir(glmDir, { recursive: true })).filter((name) => /\.(md|toml)$/.test(name))) {
+    glmFiles.push(path.join(glmDir, file));
+  }
+  for (const file of glmFiles) {
     const text = await readFile(file, 'utf8');
     assert.doesNotMatch(text, /CODEX_HOME|gpt-5\.6|avsp_/, `codex leakage in: ${file}`);
   }
@@ -299,6 +426,127 @@ test('direct ripgrep release examples verify SHA-256 before extraction', async (
   assertBefore(linux, 'shasum', 'tar -xzf');
 });
 
+test('shared instruction and skill bases are host-agnostic', async () => {
+  const baseText = await readFile(baseAgents, 'utf8');
+  assert.doesNotMatch(baseText, /<!-- @section|<!-- @override|\{\{|CODEX_HOME|ZCODE_HOME|Codex|ZCode/);
+  assert.match(baseText, /<GLOBAL_HOME>/);
+  assert.match(baseText, /主代理按其规则调度角色/);
+  assert.match(baseText, /保持正常语义/);
+  const skillText = await readFile(skillBase, 'utf8');
+  assert.doesNotMatch(skillText, /<!-- @section|<!-- @override|\{\{|CODEX_HOME|ZCODE_HOME|Codex|ZCode/);
+  assert.match(skillText, /<!-- preset-roles -->/);
+  assert.match(skillText, /宿主负责子代理/);
+  assert.match(skillText, /承担写入职责的角色/);
+});
+
+test('test strategy skill separates baseline, scenario, and performance tracks', async () => {
+  const skillDir = path.join(repository, 'shared', 'skills', 'test-strategy');
+  const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+  assert.match(text, /^---\r?\nname: test-strategy\r?\n/);
+  for (const phrase of ['功能基线', '场景测试', '性能测试', '微基准', '5 分钟', '按需', '200ms']) {
+    assert.match(text, new RegExp(phrase));
+  }
+  assert.match(text, /全量功能基线只允许/);
+  assert.match(text, /项目 `AGENTS\.md`、`TESTING\.md` 或 CI/);
+  assert.match(text, /slow-baseline/);
+  assert.match(text, /外部依赖用 test double/);
+  const baseline = await readFile(path.join(skillDir, 'references', 'baseline-tests.md'), 'utf8');
+  assert.match(baseline, /\*\*stub\*\*：只需要固定返回值或错误/);
+  assert.match(baseline, /\*\*mock\/spy\*\*：只在交互本身是契约时验证/);
+  assert.doesNotMatch(text, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/);
+  for (const ref of ['baseline-tests.md', 'scenario-tests.md', 'selection-and-commands.md', 'performance-tests.md']) {
+    assert.match(text, new RegExp(ref.replace('.', '\\.')), `SKILL.md must link ${ref}`);
+    const content = await readFile(path.join(skillDir, 'references', ref), 'utf8');
+    assert.ok(content.length > 0, `reference must not be empty: ${ref}`);
+  }
+  const posixText = await readFile(posixInstaller, 'utf8');
+  assert.equal((posixText.match(/test-strategy:shared/g) ?? []).length, 4, 'all four install.sh client profiles must register test-strategy');
+  const powerText = await readFile(powerInstaller, 'utf8');
+  assert.equal((powerText.match(/Name = 'test-strategy'/g) ?? []).length, 4, 'all four install.ps1 client profiles must register test-strategy');
+  const selection = await readFile(path.join(skillDir, 'references', 'selection-and-commands.md'), 'utf8');
+  assert.match(selection, /项目 `AGENTS\.md`、`TESTING\.md` 或 CI/);
+  assert.doesNotMatch(selection, /\| 测试基础设施 \| 全量功能基线/, 'test infrastructure changes must not default to a full baseline');
+  const performance = await readFile(path.join(skillDir, 'references', 'performance-tests.md'), 'utf8');
+  assert.match(performance, /## 触发前提/);
+  assert.match(performance, /共享 runner 只记录趋势/);
+});
+
+test('security audit skill is guidance-first, attacker-oriented, and evidence-gated', async () => {
+  const skillDir = path.join(repository, 'shared', 'skills', 'security-audit');
+  const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+  assert.match(text, /^---\r?\nname: security-audit\r?\n/);
+  for (const phrase of ['攻击者视角', '外部核实', '证据准入', '覆盖台账', '时效性', '攻击路径', 'not-covered', '不夸大', 'exhaustive', '覆盖空间', '覆盖审计']) {
+    assert.match(text, new RegExp(phrase));
+  }
+  assert.match(text, /不是漏洞清单/);
+  assert.match(text, /不凭记忆/);
+  assert.doesNotMatch(text, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/);
+  for (const ref of [
+    'attacker-mindset.md', 'authz.md', 'external-research.md', 'layers.md', 'lenses.md',
+    'recon.md', 'report.md', 'review-loop.md', 'server-baseline.md', 'sources.md',
+    'stack-playbook.md', 'supply-chain.md', 'tooling.md', 'exhaustive-sweep.md'
+  ]) {
+    assert.match(text, new RegExp(ref.replace('.', '\\.')), `SKILL.md must link ${ref}`);
+    const content = await readFile(path.join(skillDir, 'references', ref), 'utf8');
+    assert.match(content, /^# /, `reference must have a heading: ${ref}`);
+    assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
+  }
+  const research = await readFile(path.join(skillDir, 'references', 'external-research.md'), 'utf8');
+  assert.match(research, /不编造 CVE/);
+  assert.match(research, /检索日期/);
+  assert.match(research, /affected range/);
+  const attacker = await readFile(path.join(skillDir, 'references', 'attacker-mindset.md'), 'utf8');
+  assert.match(attacker, /已经拥有什么/);
+  assert.match(attacker, /攻击树/);
+  const sweep = await readFile(path.join(skillDir, 'references', 'exhaustive-sweep.md'), 'utf8');
+  assert.match(sweep, /覆盖空间/);
+  assert.match(sweep, /生成者/);
+  assert.match(sweep, /合并者/);
+  assert.match(sweep, /覆盖审计者/);
+  assert.match(sweep, /连续两轮/);
+  assert.match(sweep, /deep-dive-review[^\n]*只读、只出报告[^\n]*不沿用其自主修复语义/);
+  const posixText = await readFile(posixInstaller, 'utf8');
+  assert.equal((posixText.match(/security-audit:shared/g) ?? []).length, 4, 'all four install.sh client profiles must register security-audit');
+  const powerText = await readFile(powerInstaller, 'utf8');
+  assert.equal((powerText.match(/Name = 'security-audit'/g) ?? []).length, 4, 'all four install.ps1 client profiles must register security-audit');
+  const asset = await readFile(path.join(repository, 'codex-global-config', 'skill-assets', 'security-audit', 'agents', 'openai.yaml'), 'utf8');
+  assert.match(asset, /display_name:/);
+  assert.match(asset, /default_prompt:.*\$security-audit/);
+  assert.match(asset, /allow_implicit_invocation:\s*true/);
+});
+
+test('security audit fixture markers are unique, complete, and machine-checkable', async () => {
+  const fixture = path.join(repository, 'tests', 'fixtures', 'security-audit');
+  const markers = JSON.parse(await readFile(path.join(fixture, 'markers.json'), 'utf8'));
+  const answerKey = await readFile(path.join(fixture, 'answer-key.md'), 'utf8');
+  assert.ok(Array.isArray(markers) && markers.length >= 20, 'fixture must cover planted findings and traps');
+  const byId = new Map();
+  for (const item of markers) {
+    assert.match(item.id, /^[A-Z][0-9]+$/);
+    assert.ok(!byId.has(item.id), `duplicate marker id: ${item.id}`);
+    assert.ok(['finding', 'trap'].includes(item.expect), `invalid expectation: ${item.id}`);
+    byId.set(item.id, item);
+    const source = await readFile(path.join(fixture, item.file), 'utf8');
+    assert.equal(source.split(item.marker).length - 1, 1, `marker ${item.id} must occur exactly once in ${item.file}`);
+  }
+  assert.ok(markers.some((item) => item.expect === 'finding'), 'fixture must include planted findings');
+  assert.ok(markers.some((item) => item.expect === 'trap'), 'fixture must include false-positive traps');
+  const seen = new Set();
+  let category;
+  for (const line of answerKey.split('\n')) {
+    if (line.startsWith('## ')) category = line === '## 预期发现' ? 'finding' : line === '## 误报陷阱' ? 'trap' : undefined;
+    const id = category && line.match(/^\| ([A-Z][0-9]+) \|/)?.[1];
+    if (!id) continue;
+    assert.ok(!seen.has(id), `duplicate answer key id: ${id}`);
+    seen.add(id);
+    const item = byId.get(id);
+    assert.ok(item, `answer key id missing from markers: ${id}`);
+    assert.equal(item.expect, category, `wrong category: ${id}`);
+    assert.ok(line.includes(`| \`${item.file}\` | \`${item.marker}\` |`), `wrong file or marker: ${id}`);
+  }
+  assert.deepEqual([...seen].sort(), [...byId.keys()].sort(), 'answer key must contain every marker');
+});
+
 test('PowerShell installer deploys the standalone skill into an isolated nested home', { skip: process.platform !== 'win32' }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'codex-powershell-contract-'));
   const codexHome = path.join(root, 'missing', 'nested', '.codex');
@@ -306,15 +554,34 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     await mkdir(path.dirname(codexHome), { recursive: true });
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), 'keep_me = "untouched"\n"custom.setting" = "root quoted"\nmodel = "old"\n\n[desktop.open-in-target-preferences.perPath]\n"/Users/example/project" = "cursor"\n"part=key" = "equals"\n\n[tui.model_availability_nux]\n"gpt-5.5" = true\n\n[model_providers.local]\nname = "local"\nrequest_max_retries = 1\nstream_max_retries = 2\nstream_idle_timeout_ms = 3\nwebsocket_connect_timeout_ms = 4\n\n[agents]\nmax_threads = 1\nmax_depth = 1\n\n[features]\ngoals = false\n\n' + bracketedTables);
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex'], {
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', 'gpt'], {
       env: { ...process.env, CODEX_HOME: codexHome },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const installed = await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installed, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-    await assertSharedSkillsDeployed(path.join(codexHome, 'skills'));
+    assert.match(installed, /- `gpt_6\.1_terra_high`：Terra\/high 常规契约写入角色。/);
+    assert.doesNotMatch(installed, /<!-- preset-roles -->/);
+    assert.doesNotMatch(installed, /<!-- @/);
+    assert.doesNotMatch(installed, /\{\{/);
+    assert.doesNotMatch(installed, /ZCODE_HOME/);
+    assert.match(installed, /承担写入职责的角色/);
+    assert.match(installed, /承担审核职责的角色/);
+    assert.ok(
+      await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
+      'codex skill assets must be installed'
+    );
+    const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
+    const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml')).sort();
+    assert.equal(roleFiles.length, 12);
+    assert.match(await readFile(path.join(roleDir, 'gpt_6.1_terra_high.toml'), 'utf8'), /^name = "gpt_6\.1_terra_high"$/m);
+    await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
+    assert.doesNotMatch(agents, /ZCODE_HOME/);
+    assert.doesNotMatch(agents, /GLOBAL_HOME/);
+    assert.doesNotMatch(agents, /\{\{|<!-- @/);
+    assert.match(agents, /orchestrate-model-workflow/);
     assert.match(agents, /codex-powershell-contract-/i);
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /keep_me = "untouched"/);
@@ -331,13 +598,177 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
   }
 });
 
+test('PowerShell installer removes stale managed agents when switching presets', { skip: process.platform !== 'win32' }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'preset-switch-'));
+  const zcodeHome = path.join(root, 'home');
+  try {
+    const env = { ...process.env, ZCODE_HOME: zcodeHome };
+    assert.equal((await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'], { env })).code, 0);
+    await writeFile(path.join(zcodeHome, 'agents', 'custom.md'), 'user custom agent\n');
+    assert.equal((await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'glm'], { env })).code, 0);
+    const names = (await readdir(path.join(zcodeHome, 'agents'))).sort();
+    assert.ok(!names.some((name) => name.startsWith('ds_4.1_flash_')), `stale ds agents must be removed: ${names}`);
+    for (const role of zcodeRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
+    assert.ok(names.includes('custom.md'), 'user agent must survive preset switch');
+    assert.ok(names.includes('.ai-vibecode-superpower.managed'), 'managed list must be installed');
+    const managed = await readFile(path.join(zcodeHome, 'agents', '.ai-vibecode-superpower.managed'), 'utf8');
+    assert.deepEqual(managed.trim().split('\n'), [...zcodeRoleNames].sort().map((role) => `${role}.md`));
+    const backups = (await readdir(path.join(zcodeHome, 'backups'), { recursive: true })).map((entry) => entry.split(/[\\/]/).pop());
+    assert.ok(backups.includes('ds_4.1_flash_low.md'), 'stale ds agents must be backed up');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('POSIX installer removes stale managed agents when switching presets', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  const root = await mkdtemp(path.join(repository, '.zcode-posix-switch-'));
+  const zcodeHome = path.join(root, 'home');
+  try {
+    const base = { cwd: repository, env: { ...process.env, ZCODE_HOME: posixHome(zcodeHome) } };
+    assert.equal((await runResult(shell, ['install.sh', 'zcode', 'ds'], base)).code, 0);
+    await writeFile(path.join(zcodeHome, 'agents', 'custom.md'), 'user custom agent\n');
+    await seedZcodeSkills(zcodeHome);
+    assert.equal((await runResult(shell, ['install.sh', 'zcode', 'glm'], base)).code, 0);
+    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
+    await assertZcodeSkillsPreserved(zcodeHome);
+    const names = (await readdir(path.join(zcodeHome, 'agents'))).sort();
+    assert.ok(!names.some((name) => name.startsWith('ds_4.1_flash_')), `stale ds agents must be removed: ${names}`);
+    for (const role of zcodeRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
+    assert.ok(names.includes('custom.md'), 'user agent must survive preset switch');
+    assert.ok(names.includes('.ai-vibecode-superpower.managed'), 'managed list must be installed');
+    const managed = await readFile(path.join(zcodeHome, 'agents', '.ai-vibecode-superpower.managed'), 'utf8');
+    assert.deepEqual(managed.trim().split('\n'), [...zcodeRoleNames].sort().map((role) => `${role}.md`));
+    const backups = (await readdir(path.join(zcodeHome, 'backups'), { recursive: true })).map((entry) => entry.split(/[\\/]/).pop());
+    assert.ok(backups.includes('ds_4.1_flash_low.md'), 'stale ds agents must be backed up');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const opencodeRoleNames = [
+  'deepseek_v4_flash_luna_high', 'deepseek_v4_flash_luna_high_executor',
+  'deepseek_v4_flash_luna_xhigh', 'deepseek_v4_flash_luna_xhigh_executor',
+  'deepseek_v4_pro_terra_high', 'deepseek_v4_pro_terra_xhigh',
+  'deepseek_v4_pro_terra_xhigh_readonly', 'deepseek_v4_pro_terra_low_readonly',
+  'deepseek_v4_pro_terra_medium_readonly', 'deepseek_v4_pro_sol_high',
+  'deepseek_v4_pro_sol_xhigh', 'deepseek_v4_pro_sol_max'
+];
+
+test('POSIX opencode installer renders the ds preset into flat opencode agents', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  const root = await mkdtemp(path.join(repository, '.opencode-posix-contract-'));
+  const opencodeHome = path.join(root, '.config', 'opencode');
+  try {
+    const result = await runResult(shell, ['install.sh', 'opencode', 'ds'], {
+      cwd: repository,
+      env: { ...process.env, OPENCODE_HOME: posixHome(opencodeHome) },
+    });
+    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /rendered 12 roles/);
+    const agentDir = path.join(opencodeHome, 'agent');
+    const files = (await readdir(agentDir)).filter((name) => name.endsWith('.md')).sort();
+    assert.deepEqual(files, opencodeRoleNames.map((name) => `${name}.md`).sort());
+    const expected = {
+      deepseek_v4_flash_luna_high: 'low',
+      deepseek_v4_flash_luna_high_executor: 'low',
+      deepseek_v4_flash_luna_xhigh: 'high',
+      deepseek_v4_flash_luna_xhigh_executor: 'high',
+      deepseek_v4_pro_terra_high: 'high',
+      deepseek_v4_pro_terra_xhigh: 'high',
+      deepseek_v4_pro_terra_xhigh_readonly: 'max',
+      deepseek_v4_pro_terra_low_readonly: 'low',
+      deepseek_v4_pro_terra_medium_readonly: 'high',
+      deepseek_v4_pro_sol_high: 'high',
+      deepseek_v4_pro_sol_xhigh: 'max',
+      deepseek_v4_pro_sol_max: 'max'
+    };
+    const writers = new Set(['deepseek_v4_flash_luna_high_executor', 'deepseek_v4_flash_luna_xhigh_executor', 'deepseek_v4_pro_terra_high']);
+    for (const name of opencodeRoleNames) {
+      const text = await readFile(path.join(agentDir, `${name}.md`), 'utf8');
+      const frontmatter = text.split('---\n')[1];
+      assert.match(frontmatter, new RegExp(`^name: ${name.replace(/\./g, '\\.')}$`, 'm'));
+      assert.match(frontmatter, /^mode: subagent$/m);
+      assert.match(frontmatter, /^model: opencode-go\/deepseek-v4\.1-flash$/m, `model mismatch: ${name}`);
+      assert.match(frontmatter, new RegExp(`^  reasoningEffort: ${expected[name]}$`, 'm'), `effort mismatch: ${name}`);
+      if (writers.has(name)) assert.doesNotMatch(frontmatter, /permission:/, `writer role must not be read-only: ${name}`);
+      else assert.match(frontmatter, /^permission:\n  edit: deny$/m, `read-only role missing permission.edit deny: ${name}`);
+    }
+    assert.match(await readFile(path.join(opencodeHome, 'AGENTS.md'), 'utf8'), /先根治、再最小化改动/);
+    assert.match(await readFile(path.join(opencodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8'), /`deepseek_v4_flash_luna_high`/);
+    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /opencode-go\/deepseek-v4\.1-flash/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('POSIX dsh installer installs shared skills without rendering any role files', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  const root = await mkdtemp(path.join(repository, '.dsh-posix-contract-'));
+  const fakeBin = path.join(root, 'bin');
+  const dshHome = path.join(root, '.dsh');
+  const patchPath = path.join(dshHome, 'profiles', 'web', 'cordis.patch.yml');
+  try {
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(path.join(fakeBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await mkdir(path.dirname(patchPath), { recursive: true });
+    const patch = [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      duocai-deepseek:',
+      '        models:',
+      '          - id: deepseek-v4.1-flash',
+      '            reasoningEfforts: { off: null, low: low, high: high, max: max }',
+      ''
+    ].join('\n');
+    await writeFile(patchPath, patch);
+    const result = await runResult(shell, ['install.sh', 'dsh'], {
+      cwd: repository,
+      env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DSH_HOME: posixHome(dshHome) },
+    });
+    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.match(output, /Standalone skills installed/);
+    assert.match(output, /Found deepseek-v4\.1-flash with reasoningEfforts/);
+    assert.match(output, /duocai-deepseek/);
+    assert.equal(await readFile(path.join(dshHome, 'opencode.json'), 'utf8').then(() => true, () => false), false);
+    assert.equal(await readFile(path.join(dshHome, 'agents'), 'utf8').then(() => true, () => false), false);
+    const skillText = await readFile(path.join(dshHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
+    assert.match(skillText, /dsh 不安装角色文件/);
+    assert.match(skillText, /子代理分发最多 1 层/);
+    assert.doesNotMatch(skillText, /<!-- preset-roles -->/);
+    assert.doesNotMatch(skillText, /<DSH_HOME>|<GLOBAL_HOME>/);
+    assert.equal(await readFile(patchPath, 'utf8'), patch);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('installers register the opencode and dsh clients and accept the opencode host section', async () => {
+  const sh = await readFile(posixInstaller, 'utf8');
+  for (const pattern of [
+    'client=opencode', 'client=dsh', 'client=all',
+    'role_kind=mdopencode', 'roles_dir_name=agent', "host_section=opencode", 'config_mode=opencode-json',
+    'header != "opencode"'
+  ]) assert.ok(sh.includes(pattern), `install.sh missing: ${pattern}`);
+  const ps = await readFile(powerInstaller, 'utf8');
+  for (const pattern of [
+    'opencode = @{', 'dsh = @{', "RoleKind = 'mdopencode'", "RolesDir = 'agent'", "HostSection = 'opencode'",
+    "'opencode'"
+  ]) assert.ok(ps.includes(pattern), `install.ps1 missing: ${pattern}`);
+});
+
 test('PowerShell installer rejects unsafe non-bare TOML keys', { skip: process.platform !== 'win32' }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'codex-powershell-unsafe-toml-'));
   const codexHome = path.join(root, 'nested', '.codex');
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), '[agents]\n"max_threads" = 1\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex'], {
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', 'gpt'], {
       env: { ...process.env, CODEX_HOME: codexHome },
     });
     assert.notEqual(result.code, 0, result.stdout);
@@ -353,7 +784,7 @@ test('PowerShell installer rejects non-scalar Unicode escapes in quoted TOML key
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), '[custom]\n"\\uD800" = true\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex'], {
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', 'gpt'], {
       env: { ...process.env, CODEX_HOME: codexHome },
     });
     assert.notEqual(result.code, 0, result.stdout);
@@ -369,7 +800,7 @@ test('PowerShell installer rejects a table header with trailing syntax', { skip:
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), '[hooks.state."quoted[0]"] trailing\nenabled = true\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex'], {
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', 'gpt'], {
       env: { ...process.env, CODEX_HOME: codexHome },
     });
     assert.notEqual(result.code, 0, result.stdout);
@@ -385,16 +816,34 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
   const root = await mkdtemp(path.join(repository, '.codex-posix-contract-'));
   const codexHome = path.join(root, 'missing', 'nested', '.codex');
   try {
-    const result = await runResult(shell, ['install.sh', 'codex'], {
+    const result = await runResult(shell, ['install.sh', 'codex', 'gpt'], {
       cwd: repository,
       env: { ...process.env, CODEX_HOME: posixHome(codexHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const installed = await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installed, /^---\nname: orchestrate-model-workflow\n/);
-    await assertSharedSkillsDeployed(path.join(codexHome, 'skills'));
+    assert.ok(
+      await readFile(path.join(codexHome, 'skills', 'test-strategy', 'agents', 'openai.yaml')).then(() => true, () => false),
+      'codex must install the test-strategy skill interface'
+    );
+    assert.doesNotMatch(installed, /<!-- @/);
+    assert.doesNotMatch(installed, /\{\{/);
+    assert.doesNotMatch(installed, /ZCODE_HOME/);
+    assert.match(installed, /承担写入职责的角色/);
+    assert.match(installed, /承担审核职责的角色/);
+    assert.doesNotMatch(installed, /<!-- preset-roles -->/);
+    assert.ok(
+      await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
+      'codex skill assets must be installed'
+    );
+    await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
+    assert.doesNotMatch(agents, /ZCODE_HOME/);
+    assert.doesNotMatch(agents, /GLOBAL_HOME/);
+    assert.doesNotMatch(agents, /\{\{|<!-- @/);
+    assert.match(agents, /orchestrate-model-workflow/);
     const config = await readFile(path.join(codexHome, 'config.toml'), 'utf8');
     assert.match(config, /^model = "gpt-6\.1-sol"/m);
     assert.match(config, /\[features\]\ngoals = true/);
@@ -411,7 +860,7 @@ test('POSIX installer preserves safe quoted TOML keys', async (t) => {
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), 'keep_me = "untouched"\n"custom.setting" = "root quoted"\nmodel = "old"\n\n[desktop.open-in-target-preferences.perPath]\n"/Users/example/project" = "cursor"\n"part=key" = "equals"\n\n[tui.model_availability_nux]\n"gpt-5.5" = true\n\n[model_providers.local]\nname = "local"\nrequest_max_retries = 1\nstream_max_retries = 2\nstream_idle_timeout_ms = 3\nwebsocket_connect_timeout_ms = 4\n\n[agents]\nmax_threads = 1\nmax_depth = 1\n\n[features]\ngoals = false\n\n' + bracketedTables);
-    const result = await runResult(shell, ['install.sh', 'codex'], {
+    const result = await runResult(shell, ['install.sh', 'codex', 'gpt'], {
       cwd: repository,
       env: { ...process.env, CODEX_HOME: posixHome(codexHome) },
     });
@@ -438,7 +887,7 @@ test('POSIX installer rejects unsafe non-bare TOML keys', async (t) => {
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), '[agents]\n"max_threads" = 1\n');
-    const result = await runResult(shell, ['install.sh', 'codex'], {
+    const result = await runResult(shell, ['install.sh', 'codex', 'gpt'], {
       cwd: repository,
       env: { ...process.env, CODEX_HOME: posixHome(codexHome) },
     });
@@ -457,7 +906,7 @@ test('POSIX installer rejects non-scalar Unicode escapes in quoted TOML keys', a
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), '[custom]\n"\\uD800" = true\n');
-    const result = await runResult(shell, ['install.sh', 'codex'], {
+    const result = await runResult(shell, ['install.sh', 'codex', 'gpt'], {
       cwd: repository,
       env: { ...process.env, CODEX_HOME: posixHome(codexHome) },
     });
@@ -476,7 +925,7 @@ test('POSIX installer rejects a table header with trailing syntax', async (t) =>
   try {
     await mkdir(codexHome, { recursive: true });
     await writeFile(path.join(codexHome, 'config.toml'), '[hooks.state."quoted[0]"] trailing\nenabled = true\n');
-    const result = await runResult(shell, ['install.sh', 'codex'], {
+    const result = await runResult(shell, ['install.sh', 'codex', 'gpt'], {
       cwd: repository,
       env: { ...process.env, CODEX_HOME: posixHome(codexHome) },
     });
@@ -495,7 +944,7 @@ test('POSIX installer normalizes parent segments without rejecting a safe explic
   const codexHome = path.join(cwd, 'target', '.codex');
   try {
     await mkdir(cwd, { recursive: true });
-    const result = await runResult(shell, [posixInstaller, 'codex'], {
+    const result = await runResult(shell, [posixInstaller, 'codex', 'gpt'], {
       cwd,
       env: { ...process.env, CODEX_HOME: 'unused/../target/.codex' },
     });
@@ -521,7 +970,7 @@ test('POSIX installer rejects paths that normalize to the filesystem root before
     await mkdir(fakeBin, { recursive: true });
     await writeFile(blockedMkdir, '#!/bin/sh\nprintf "%s\\n" "unexpected mkdir: $*" >&2\nexit 99\n', { mode: 0o755 });
     for (const value of ['/.', '/..', '/../../', relativeRoot]) {
-      const result = await runResult(shell, [posixInstaller, 'codex'], {
+      const result = await runResult(shell, [posixInstaller, 'codex', 'gpt'], {
         cwd: repository,
         env: { ...process.env, CODEX_HOME: value, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` },
       });
@@ -557,16 +1006,34 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     await mkdir(zcodeHome, { recursive: true });
     await mkdir(path.join(zcodeHome, 'cli'), { recursive: true });
     await writeFile(path.join(zcodeHome, 'cli', 'config.json'), '{"keep":"me"}\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode'], {
+    await seedZcodeSkills(zcodeHome);
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'glm'], {
       env: { ...process.env, ZCODE_HOME: zcodeHome },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const agents = await readFile(path.join(zcodeHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<ZCODE_HOME>|\$ZCODE_HOME/);
+    assert.doesNotMatch(agents, /CODEX_HOME/);
+    assert.doesNotMatch(agents, /GLOBAL_HOME/);
+    assert.doesNotMatch(agents, /\{\{|<!-- @/);
+    assert.match(agents, /orchestrate-model-workflow/);
     assert.match(agents, /zcode-powershell-contract-/i);
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
+    assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
+    assert.doesNotMatch(installedSkill, /<!-- preset-roles -->/);
     assert.doesNotMatch(installedSkill, /<ZCODE_HOME>/);
+    assert.doesNotMatch(installedSkill, /CODEX_HOME/);
+    assert.doesNotMatch(installedSkill, /<!-- @/);
+    assert.doesNotMatch(installedSkill, /\{\{/);
+    assert.match(installedSkill, /宿主负责子代理/);
+    assert.match(installedSkill, /承担写入职责的角色/);
+    assert.match(installedSkill, /承担审核职责的角色/);
+    assert.equal(
+      await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
+      false,
+      'zcode install must not ship codex skill assets'
+    );
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
     for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
     assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 5);
@@ -576,10 +1043,10 @@ test('PowerShell zcode installer composes shared and zcode sources and leaves un
     for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
       assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
     }
-    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'));
+    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
+    await assertZcodeSkillsPreserved(zcodeHome);
     const cliConfig = await readFile(path.join(zcodeHome, 'cli', 'config.json'), 'utf8');
     assert.match(cliConfig, /"keep": ?"me"/);
-    assert.equal(await readdir(path.join(zcodeHome, 'skills')).then((names) => names.length), 4);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -591,17 +1058,34 @@ test('POSIX zcode installer deploys a fresh home without codex configuration', a
   const root = await mkdtemp(path.join(repository, '.zcode-posix-contract-'));
   const zcodeHome = path.join(root, 'missing', 'nested', '.zcode');
   try {
-    const result = await runResult(shell, ['install.sh', 'zcode'], {
+    const result = await runResult(shell, ['install.sh', 'zcode', 'glm'], {
       cwd: repository,
       env: { ...process.env, ZCODE_HOME: posixHome(zcodeHome) },
     });
     assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
     const agents = await readFile(path.join(zcodeHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<ZCODE_HOME>|\$ZCODE_HOME/);
+    assert.doesNotMatch(agents, /CODEX_HOME/);
+    assert.doesNotMatch(agents, /GLOBAL_HOME/);
+    assert.doesNotMatch(agents, /\{\{|<!-- @/);
+    assert.match(agents, /orchestrate-model-workflow/);
     const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
     assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
+    assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
+    assert.doesNotMatch(installedSkill, /<!-- preset-roles -->/);
     assert.doesNotMatch(installedSkill, /<ZCODE_HOME>/);
-    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'));
+    assert.doesNotMatch(installedSkill, /CODEX_HOME/);
+    assert.doesNotMatch(installedSkill, /<!-- @/);
+    assert.doesNotMatch(installedSkill, /\{\{/);
+    assert.match(installedSkill, /宿主负责子代理/);
+    assert.match(installedSkill, /承担写入职责的角色/);
+    assert.match(installedSkill, /承担审核职责的角色/);
+    assert.equal(
+      await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
+      false,
+      'zcode install must not ship codex skill assets'
+    );
+    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
     const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
     for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
     assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 5);
@@ -631,371 +1115,108 @@ test('merged POSIX installer rejects unknown clients', async (t) => {
   assert.match(result.stdout + '\n' + result.stderr, /Unknown client: unknown-client/);
 });
 
+test('PowerShell installer rejects a preset role without any model binding', { skip: process.platform !== 'win32' }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'preset-bad-model-'));
+  const presetDir = path.join(root, 'myds');
+  try {
+    await mkdir(path.join(presetDir, 'roles'), { recursive: true });
+    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "broken preset"\n\n[zcode]\n\n[[zcode.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
+    await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', presetDir], {
+      env: { ...process.env, ZCODE_HOME: path.join(root, 'home') },
+    });
+    assert.notEqual(result.code, 0, result.stdout);
+    assert.match(result.stdout + '\n' + result.stderr, /has no model/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('PowerShell installer rejects a preset body referencing an unknown role id', { skip: process.platform !== 'win32' }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'preset-bad-reference-'));
+  const presetDir = path.join(root, 'myds');
+  try {
+    await mkdir(path.join(presetDir, 'roles'), { recursive: true });
+    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "broken preset"\n\n[zcode]\nmodel = "account:bigmodel-individual-coding-plan/GLM-5.3-Flash"\n\n[[zcode.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
+    await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'escalate to {{role:missing}}\n');
+    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', presetDir], {
+      env: { ...process.env, ZCODE_HOME: path.join(root, 'home') },
+    });
+    assert.notEqual(result.code, 0, result.stdout);
+    assert.match(result.stdout + '\n' + result.stderr, /references unknown role id/i);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('merged PowerShell installer requires an explicit preset when input is redirected', { skip: process.platform !== 'win32' }, async () => {
+  const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode'], { cwd: repository });
+  assert.notEqual(result.code, 0, result.stdout);
+  assert.match(result.stdout + '\n' + result.stderr, /No preset specified/i);
+});
+
 test('merged PowerShell installer requires an explicit client when input is redirected', { skip: process.platform !== 'win32' }, async () => {
   const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller], { cwd: repository });
   assert.notEqual(result.code, 0, result.stdout);
-  assert.match(result.stdout + '\n' + result.stderr, /No client specified\. Usage: \.\\install\.ps1 -Client <codex\|zcode\|opencode\|dsh\|all>/);
+  assert.match(result.stdout + '\n' + result.stderr, /No client specified\. Usage: \.\\install\.ps1 -Client <codex\|zcode>/);
 });
 
-const opencodeRolesDir = path.join(repository, 'opencode-global-config', 'agents', 'ai-vibecode-superpower');
-const opencodeManifestFile = path.join(repository, 'opencode-global-config', 'agents', 'ai-vibecode-superpower.sha256');
-const opencodeRoleNames = [
-  'deepseek_v4_flash_luna_high', 'deepseek_v4_flash_luna_xhigh',
-  'deepseek_v4_flash_luna_high_executor', 'deepseek_v4_flash_luna_xhigh_executor',
-  'deepseek_v4_pro_terra_high', 'deepseek_v4_pro_terra_xhigh', 'deepseek_v4_pro_terra_xhigh_readonly',
-  'deepseek_v4_pro_terra_low_readonly', 'deepseek_v4_pro_terra_medium_readonly',
-  'deepseek_v4_pro_sol_high', 'deepseek_v4_pro_sol_xhigh', 'deepseek_v4_pro_sol_max'
-];
-
-test('opencode workflow skill variant keeps the stages and references deepseek roles without host leakage', async () => {
-  const text = await readFile(path.join(repository, 'opencode-global-config', 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-  assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-  for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
-  for (const role of opencodeRoleNames) assert.match(text, new RegExp(`\\b${role.replace(/\./g, '\\.')}\\b`));
-  assert.match(text, /subagent_type/);
-  assert.match(text, /<OPENCODE_HOME>/);
-  assert.match(text, /模型_版本_类型_思考档/);
-  assert.match(text, /默认并行优先/);
-  assert.match(text, /fallback 仅对本次派发生效，是临时且可重新评估的选择/);
-  assert.match(text, /不得把写入任务派给只读角色/);
-  assert.match(text, /风险与回滚、验收、验证、停止条件/);
-  assert.match(text, /12 个角色统一运行 `opencode-go\/deepseek-v4\.1-flash`/);
-  assert.match(text, /只接受 `low` \/ `high` \/ `max` 三档/);
-  assert.match(text, /子代理分发最多 1 层/);
-  for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'sandbox_mode', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden));
-});
-
-test('all twelve managed opencode agents stay hash-addressed with deepseek model routing frontmatter', async () => {
-  const expectedAllocation = {
-    'deepseek_v4_flash_luna_high.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low' },
-    'deepseek_v4_flash_luna_xhigh.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
-    'deepseek_v4_flash_luna_high_executor.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low' },
-    'deepseek_v4_flash_luna_xhigh_executor.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
-    'deepseek_v4_pro_terra_high.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
-    'deepseek_v4_pro_terra_xhigh.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
-    'deepseek_v4_pro_terra_xhigh_readonly.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
-    'deepseek_v4_pro_terra_low_readonly.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low' },
-    'deepseek_v4_pro_terra_medium_readonly.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
-    'deepseek_v4_pro_sol_high.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
-    'deepseek_v4_pro_sol_xhigh.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
-    'deepseek_v4_pro_sol_max.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }
-  };
-  const writerRoles = new Set(['deepseek_v4_flash_luna_high_executor', 'deepseek_v4_flash_luna_xhigh_executor', 'deepseek_v4_pro_terra_high']);
-  const lines = (await readFile(opencodeManifestFile, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 12);
-  const entries = new Map(lines.map((line) => {
-    const match = line.trim().match(/^([0-9a-f]{64})\s+([^\s]+)$/);
-    assert.ok(match, `invalid opencode manifest line: ${line}`);
-    return [match[2], match[1]];
-  }));
-  const files = (await readdir(opencodeRolesDir)).filter((name) => name.endsWith('.md')).sort();
-  assert.equal(files.length, 12);
-  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const file of files) {
-    const source = await readFile(path.join(opencodeRolesDir, file));
-    assert.equal(entries.get(file), normalizedHash(source), `opencode manifest hash mismatch: ${file}`);
-    const text = source.toString('utf8');
-    const frontmatterEnd = text.indexOf('\n---', 3);
-    assert.ok(frontmatterEnd > 0, `opencode agent frontmatter unterminated: ${file}`);
-    const frontmatter = text.slice(0, frontmatterEnd);
-    for (const key of ['name', 'description', 'mode', 'model']) assert.match(frontmatter, new RegExp(`^${key}:`, 'm'));
-    assert.match(frontmatter, /^options\s*:\s*$/m);
-    assert.match(frontmatter, /^\s+reasoningEffort:/m);
-    const expected = expectedAllocation[file];
-    assert.ok(expected, `unexpected opencode agent file: ${file}`);
-    assert.match(frontmatter, new RegExp(`^model: ${escape(expected.model)}$`, 'm'), `model allocation mismatch: ${file}`);
-    assert.match(frontmatter, new RegExp(`^\\s+reasoningEffort: ${expected.effort}$`, 'm'), `reasoningEffort allocation mismatch: ${file}`);
-    assert.match(frontmatter, new RegExp(`^name: ${path.basename(file, '.md').replace(/\./g, '\\.')}$`, 'm'));
-    const basename = path.basename(file, '.md');
-    if (writerRoles.has(basename)) {
-      assert.doesNotMatch(frontmatter, /permission:/, `writer role should not be read-only: ${file}`);
-    } else {
-      assert.match(frontmatter, /permission:\s*edit:\s*deny/m, `read-only role missing permission.edit deny: ${file}`);
-    }
+test('deep dive review defaults to report-only and has executable convergence rules', async () => {
+  const skillDir = path.join(repository, 'shared', 'skills', 'deep-dive-review');
+  const text = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+  assert.match(text, /^---\r?\nname: deep-dive-review\r?\n/);
+  assert.match(text, /默认 report-only/);
+  assert.match(text, /A 类即修权/);
+  assert.match(text, /单实例顺序执行/);
+  assert.match(text, /file:line \+ 该行原文片段/);
+  assert.match(text, /回归确认即重置连续干净轮计数/);
+  assert.doesNotMatch(text, /发起即一次授权/);
+  for (const ref of ['attack-matrix.md', 'attacker-brief.md', 'ledger-template.md', 'review-round.md', 'verifier-protocol.md']) {
+    assert.match(text, new RegExp(ref.replace('.', '\\.')), `SKILL.md must link ${ref}`);
+    const content = await readFile(path.join(skillDir, 'references', ref), 'utf8');
+    assert.ok(content.length > 40, `reference must not be empty: ${ref}`);
   }
-});
-
-test('opencode sources do not leak other hosts placeholders or model ids', async () => {
-  const files = [
-    path.join(repository, 'opencode-global-config', 'AGENTS.md'),
-    path.join(repository, 'opencode-global-config', 'docs', 'README.md'),
-    path.join(repository, 'opencode-global-config', 'README.md'),
-    path.join(repository, 'opencode-global-config', 'skills', 'orchestrate-model-workflow', 'SKILL.md'),
-    path.join(repository, 'opencode-global-config', 'skills', 'agent-toolchain', 'SKILL.md'),
-    ...((await readdir(opencodeRolesDir)).filter((name) => name.endsWith('.md')).map((name) => path.join(opencodeRolesDir, name)))
-  ];
-  for (const file of files) {
-    const text = await readFile(file, 'utf8');
-    for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'avsp_', 'sandbox_mode']) assert.doesNotMatch(text, new RegExp(forbidden), `host leakage in: ${file}`);
-  }
-});
-
-test('dsh workflow skill variant keeps the stages and references the shared deepseek model and effort tiers without host leakage', async () => {
-  const text = await readFile(path.join(repository, 'dsh-global-config', 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-  assert.match(text, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-  for (const stage of ['Explore', 'Plan', 'Work', 'Critique', 'Promote']) assert.match(text, new RegExp(`\\b${stage}\\b`));
-  for (const role of opencodeRoleNames) assert.match(text, new RegExp(`\\b${role.replace(/\./g, '\\.')}\\b`));
-  assert.match(text, /deepseek-v4\.1-flash/);
-  assert.match(text, /reasoningEfforts/);
-  assert.match(text, /模型_版本_类型_思考档/);
-  assert.match(text, /默认并行优先/);
-  assert.match(text, /替代仅对本次派发生效，是临时且可重新评估的选择/);
-  assert.match(text, /不得把写入任务派给只读角色/);
-  assert.match(text, /not allowed for this Session/);
-  assert.match(text, /子代理分发最多 1 层/);
-  assert.doesNotMatch(text, /subagent_type/);
-  for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'OPENCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'sandbox_mode', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden));
-});
-
-test('dsh sources do not leak other hosts placeholders or model ids', async () => {
-  const files = [
-    path.join(repository, 'dsh-global-config', 'AGENTS.md'),
-    path.join(repository, 'dsh-global-config', 'docs', 'README.md'),
-    path.join(repository, 'dsh-global-config', 'README.md'),
-    path.join(repository, 'dsh-global-config', 'skills', 'orchestrate-model-workflow', 'SKILL.md')
-  ];
-  for (const file of files) {
-    const text = await readFile(file, 'utf8');
-    for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'OPENCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden), `host leakage in: ${file}`);
-  }
-});
-
-test('merged installers statically register the opencode and dsh clients', async () => {
-  const sh = await readFile(posixInstaller, 'utf8');
-  for (const pattern of [
-    'roles_install=flat', 'roles_dir_rel=agents', 'legacy_dir_matches_manifest', 'agent_manifest_names',
-    'client_label=opencode', 'home_env=OPENCODE_HOME', 'default_home=\\.config/opencode',
-    'placeholder=OPENCODE_HOME', 'role_kind=md_opencode', 'expected_roles=12',
-    'config_mode=opencode-json', 'roles_install=files', 'roles_dir_rel=agent',
-    'client_label=dsh', 'home_env=DSH_HOME', 'role_kind=none',
-    'config_mode=dsh-probe', 'roles_install=none', 'command -v dsh'
-  ]) assert.match(sh, new RegExp(pattern));
-  const ps = await readFile(powerInstaller, 'utf8');
-  for (const pattern of [
-    "RolesInstall = 'flat'", "RolesRel = 'agents'", "Test-LegacyAgentDir", "Get-ManagedAgentNames",
-    "RoleKind = 'mdopencode'", "ConfigMode = 'opencode-json'", "RolesInstall = 'files'", "RolesRel = 'agent'",
-    "RoleKind = 'none'", "ConfigMode = 'dsh-probe'", "RolesInstall = 'none'",
-    "Get-Command dsh"
-  ]) assert.match(ps, new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-});
-
-test('POSIX opencode installer deploys a fresh home with staged agents and placeholder expansion', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.opencode-posix-contract-'));
-  const opencodeHome = path.join(root, '.config', 'opencode');
-  try {
-    const result = await runResult(shell, ['install.sh', 'opencode'], {
-      cwd: repository,
-      env: { ...process.env, OPENCODE_HOME: posixHome(opencodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agents = await readFile(path.join(opencodeHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<OPENCODE_HOME>|\$OPENCODE_HOME/);
-    assert.notEqual(agents.indexOf(path.relative(repository, opencodeHome).split(path.sep).join('/')), -1);
-    const installedSkill = await readFile(path.join(opencodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-    assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
-    assert.doesNotMatch(installedSkill, /<OPENCODE_HOME>/);
-    const agentFiles = (await readdir(path.join(opencodeHome, 'agent'))).filter((name) => name.endsWith('.md'));
-    assert.equal(agentFiles.length, 12);
-    const systemDocs = await readdir(path.join(opencodeHome, 'docs', 'system'));
-    for (const expected of ['README.md', 'linux.md', 'macos.md', 'windows.md', 'rg.md', 'ssh.md', '跨系统操作示例.md']) {
-      assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
-    }
-    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /opencode-go\/deepseek-v4\.1-flash/);
-    assert.equal(await readFile(path.join(opencodeHome, 'config.toml'), 'utf8').then(() => true, () => false), false);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX dsh installer deploys the workflow skill and probes settings.yaml read-only', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.dsh-posix-contract-'));
-  const fakeBin = path.join(root, 'bin');
-  const dshHome = path.join(root, '.dsh');
-  try {
-    await mkdir(fakeBin, { recursive: true });
-    await writeFile(path.join(fakeBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    await mkdir(dshHome, { recursive: true });
-    const settings = 'providers:\n  qpt:\n    models:\n      - id: deepseek-v4.1-flash\n        reasoningEfforts: { off: null, low: low, high: high, max: max }\n';
-    await writeFile(path.join(dshHome, 'settings.yaml'), settings);
-    const result = await runResult(shell, ['install.sh', 'dsh'], {
-      cwd: repository,
-      env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DSH_HOME: posixHome(dshHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout + '\n' + result.stderr, /分层可用/);
-    const installedSkill = await readFile(path.join(dshHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-    assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
-    assert.doesNotMatch(installedSkill, /<DSH_HOME>/);
-    const agents = await readFile(path.join(dshHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<DSH_HOME>|\$DSH_HOME/);
-    assert.equal(await readFile(path.join(dshHome, 'settings.yaml'), 'utf8'), settings);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX dsh installer detects the deepseek flash tier in a profile patch and names the provider', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.dsh-patch-contract-'));
-  const fakeBin = path.join(root, 'bin');
-  const dshHome = path.join(root, '.dsh');
-  const patchPath = path.join(dshHome, 'profiles', 'web', 'cordis.patch.yml');
-  try {
-    await mkdir(fakeBin, { recursive: true });
-    await writeFile(path.join(fakeBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    await mkdir(path.dirname(patchPath), { recursive: true });
-    const patch = [
-      '- id: llm-pi-ai',
-      '  config:',
-      '    providers:',
-      '      duocai-deepseek:',
-      '        displayName: Duocai',
-      '        models:',
-      '          - id: deepseek-v4.1-flash',
-      '            reasoningEfforts: { off: null, low: low, high: high, max: max }',
-      ''
-    ].join('\n');
-    await writeFile(patchPath, patch);
-    const result = await runResult(shell, ['install.sh', 'dsh'], {
-      cwd: repository,
-      env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DSH_HOME: posixHome(dshHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const output = `${result.stdout}\n${result.stderr}`;
-    assert.match(output, /分层可用/);
-    assert.match(output, /duocai-deepseek/);
-    assert.equal(await readFile(patchPath, 'utf8'), patch);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer flattens a legacy managed agent directory into the backup', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.zcode-legacy-contract-'));
-  const zcodeHome = path.join(root, '.zcode');
-  const legacyDir = path.join(zcodeHome, 'agents', 'ai-vibecode-superpower');
-  try {
-    await mkdir(legacyDir, { recursive: true });
-    for (const role of zcodeRoleNames) {
-      await writeFile(path.join(legacyDir, `${role}.md`), await readFile(path.join(zcodeRoles, `${role}.md`), 'utf8'));
-    }
-    const result = await runResult(shell, ['install.sh', 'zcode'], {
-      cwd: repository,
-      env: { ...process.env, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agentEntries = await readdir(path.join(zcodeHome, 'agents'), { withFileTypes: true });
-    const flatAgents = agentEntries.filter((entry) => entry.isFile() && entry.name.endsWith('.md')).map((entry) => entry.name).sort();
-    assert.deepEqual(flatAgents, zcodeRoleNames.map((role) => `${role}.md`).sort());
-    assert.equal(agentEntries.filter((entry) => entry.isDirectory()).length, 0, 'legacy agent subdirectory should be removed');
-    const backupRoot = path.join(zcodeHome, 'backups');
-    const backupDirs = await readdir(backupRoot);
-    assert.equal(backupDirs.length, 1);
-    const backedUpLegacy = path.join(backupRoot, backupDirs[0], 'agents', 'ai-vibecode-superpower');
-    assert.deepEqual((await readdir(backedUpLegacy)).sort(), zcodeRoleNames.map((role) => `${role}.md`).sort());
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX opencode installer coexists with user-owned agents in the shared agent directory', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.opencode-posix-owned-'));
-  const opencodeHome = path.join(root, '.config', 'opencode');
-  try {
-    await mkdir(path.join(opencodeHome, 'agent'), { recursive: true });
-    const owned = '---\ndescription: 用户自建 agent。\n---\n\nbody\n';
-    await writeFile(path.join(opencodeHome, 'agent', 'my_agent.md'), owned);
-    const result = await runResult(shell, ['install.sh', 'opencode'], {
-      cwd: repository,
-      env: { ...process.env, OPENCODE_HOME: posixHome(opencodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agentFiles = (await readdir(path.join(opencodeHome, 'agent'))).filter((name) => name.endsWith('.md'));
-    assert.equal(agentFiles.length, 13);
-    assert.equal(await readFile(path.join(opencodeHome, 'agent', 'my_agent.md'), 'utf8'), owned);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX opencode installer preserves an existing opencode.json without overwriting', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.opencode-posix-json-'));
-  const opencodeHome = path.join(root, '.config', 'opencode');
-  try {
-    await mkdir(opencodeHome, { recursive: true });
-    await writeFile(path.join(opencodeHome, 'opencode.json'), '{"model": "custom-model"}\n');
-    const result = await runResult(shell, ['install.sh', 'opencode'], {
-      cwd: repository,
-      env: { ...process.env, OPENCODE_HOME: posixHome(opencodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.equal(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), '{"model": "custom-model"}\n');
-    assert.match(result.stdout + '\n' + result.stderr, /opencode\.json 已存在，安装器没有覆盖/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX dsh installer rejects installation when the dsh command is missing', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.dsh-posix-missing-'));
-  try {
-    const result = await runResult(shell, ['install.sh', 'dsh'], {
-      cwd: repository,
-      env: { ...process.env, PATH: '/usr/bin:/bin', DSH_HOME: posixHome(path.join(root, '.dsh')) },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /未找到 dsh 命令/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX all client deploys all four homes sequentially with per-client transactional state', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.all-posix-contract-'));
-  const fakeBin = path.join(root, 'bin');
-  const codexHome = path.join(root, '.codex');
-  const zcodeHome = path.join(root, '.zcode');
-  const opencodeHome = path.join(root, '.config', 'opencode');
-  const dshHome = path.join(root, '.dsh');
-  try {
-    await mkdir(fakeBin, { recursive: true });
-    await writeFile(path.join(fakeBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const result = await runResult(shell, ['install.sh', 'all'], {
-      cwd: repository,
-      env: {
-        ...process.env,
-        PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
-        CODEX_HOME: posixHome(codexHome),
-        ZCODE_HOME: posixHome(zcodeHome),
-        OPENCODE_HOME: posixHome(opencodeHome),
-        DSH_HOME: posixHome(dshHome),
-      },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout + '\n' + result.stderr, /四个客户端均已安装完成/);
-    assert.match(await readFile(path.join(codexHome, 'config.toml'), 'utf8'), /^model = "gpt-6\.1-sol"/m);
-    assert.equal((await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md')).length, 5);
-    assert.equal((await readdir(path.join(opencodeHome, 'agent'))).filter((name) => name.endsWith('.md')).length, 12);
-    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /opencode-go\/deepseek-v4\.1-flash/);
-    assert.ok((await readdir(path.join(dshHome, 'skills'))).includes('orchestrate-model-workflow'));
-    assert.equal(await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8').then((text) => /<CODEX_HOME>/.test(text)), false);
-    assert.match(await readFile(path.join(opencodeHome, 'AGENTS.md'), 'utf8'), /系统文档与命令路由/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  const matrix = await readFile(path.join(skillDir, 'references', 'attack-matrix.md'), 'utf8');
+  assert.match(matrix, /列的定义/);
+  assert.match(matrix, /n\/a \| 理由/);
+  assert.match(matrix, /书面豁免/);
+  const ledger = await readFile(path.join(skillDir, 'references', 'ledger-template.md'), 'utf8');
+  assert.match(ledger, /授权模式/);
+  assert.match(ledger, /问题记录：<实际路径或正文锚点>/);
+  assert.match(ledger, /收敛预算/);
+  const round = await readFile(path.join(skillDir, 'references', 'review-round.md'), 'utf8');
+  const passing = markdownSection(round, '通过语义');
+  assert.match(passing, /fix 模式零 B 类确认且零回归可计入干净轮/);
+  assert.match(passing, /回归确认即重置计数/);
+  assert.match(passing, /report-only 模式当轮出现任何新的确认项均不能计入连续干净轮/);
+  assert.match(passing, /三轮不同视角与覆盖条件/);
+  const verifier = await readFile(path.join(skillDir, 'references', 'verifier-protocol.md'), 'utf8');
+  assert.match(verifier, /行号错误时以实际代码为准/);
+  const reproduction = markdownSection(verifier, '测试钉住优先');
+  assert.match(reproduction, /report-only 模式[^\n]*不得以验证为由写入目标项目/);
+  const attacker = await readFile(path.join(skillDir, 'references', 'attacker-brief.md'), 'utf8');
+  const quality = markdownSection(attacker, '质量要点（实战教训）');
+  assert.match(quality, /验证者须是未参与同项工作的全新实例，可使用同一角色档位/);
+  assert.doesNotMatch(quality, /验证者与攻击者不同角色档位/);
+  const admission = markdownSection(text, '准入前提（缺一不开工）');
+  assert.doesNotMatch(admission, /授权模式必须显式确认/);
+  assert.match(admission, /用户显式发起即采用 report-only/);
+  assert.match(admission, /只有用户明确同意 A 类即修权才进入 fix 模式/);
+  const authorization = markdownSection(text, '交互与授权模型（核心）');
+  const reportOnly = authorization.split('\n').find((line) => line.startsWith('**默认 report-only**'));
+  assert.ok(reportOnly);
+  assert.match(reportOnly, /不修改目标项目文件/);
+  for (const target of ['源码', '配置', '项目测试', '文档']) assert.ok(reportOnly.includes(target));
+  assert.match(reportOnly, /复现也不得写入这些对象/);
+  const discipline = markdownSection(text, '纪律');
+  assert.match(discipline, /未参与同项假设生成或写入的全新实例执行，可串行使用同一角色/);
+  assert.match(discipline, /未指定位置时，问题记录与台账同目录/);
+  assert.match(discipline, /正文交付时明确对应章节/);
+  const workflow = markdownSection(text, '流程');
+  const setup = workflow.slice(workflow.indexOf('**0 建档**'), workflow.indexOf('**1 假设穷举'));
+  assert.match(setup, /指定不落盘时只用会话正文/);
+  const termination = workflow.slice(workflow.indexOf('**6 终止**'));
+  assert.match(termination, /连续三轮视角互不相同/);
+  assert.match(termination, /fix 模式还要求连续 3 轮零 B 类确认、零回归/);
+  assert.match(termination, /report-only 模式要求连续 3 轮无新确认项，任何新确认均重置计数/);
 });

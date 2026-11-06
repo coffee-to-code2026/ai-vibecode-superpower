@@ -1,6 +1,6 @@
 # ai-vibecode-superpower
 
-本仓库维护可安装的 Codex、ZCode、opencode 与 DeepSeek Harness（dsh）全局配置、agent role 与 standalone skills；各宿主的差异通过 `codex-global-config/`、`zcode-global-config/`、`opencode-global-config/` 与 `dsh-global-config/` 目录隔离。项目级约定只在本文件说明；运行时全局行为不在此复制。
+本仓库维护可安装的 Codex、ZCode、opencode 与 DeepSeek（dsh）全局配置、agent role 与 standalone skills；共享平台文档、skills、角色预设与行为规范放在 `shared/`，全局指令与工作流 skill 以 `shared/` 共享正文为准；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。项目级约定只在本文件说明；运行时全局行为不在此复制。
 
 ## 提示词与文档写作
 
@@ -16,18 +16,19 @@
 
 1. `README.md` 是使用者手册：只说明用途、适用场景、简明工作流、安装入口和可选能力。
 2. 不在 README 重复 role 路由、模型选择、消息字段、权限边界、并发限制、配置合并或安装器实现细节。
-3. 技术规则只在其权威来源维护：项目文档边界在本文件，工作流在 `codex-global-config/skills/orchestrate-model-workflow/SKILL.md`、`zcode-global-config/skills/orchestrate-model-workflow/SKILL.md`、`opencode-global-config/skills/orchestrate-model-workflow/SKILL.md` 与 `dsh-global-config/skills/orchestrate-model-workflow/SKILL.md`，role 边界在 `codex-global-config/agents/ai-vibecode-superpower/`、`zcode-global-config/agents/ai-vibecode-superpower/` 与 `opencode-global-config/agents/ai-vibecode-superpower/`，安装行为在安装脚本。README 仅在确有必要时链接这些来源。
+3. 技术规则只在其权威来源维护：项目文档边界在本文件，工作流在 `shared/skills/orchestrate-model-workflow/SKILL.md`，role schema、翻译规则与预设边界在 `shared/roles/README.md`，安装行为在安装脚本。README 仅在确有必要时链接这些来源。
 
 ## 权威来源
 
-- 共享平台文档与工具无关 skills：`shared/`（`docs/system/`、`agent-toolchain`、`project-doc-planner`、`visual-aesthetics`），由各客户端的安装器共同安装。
-- Codex 全局行为规范：`codex-global-config/AGENTS.md`；安装后对应用户级 Codex home 中的 `AGENTS.md`。ZCode 对应 `zcode-global-config/AGENTS.md` 与用户级 ZCode home（`~/.zcode`），opencode 对应 `opencode-global-config/AGENTS.md` 与 `~/.config/opencode`，dsh 对应 `dsh-global-config/AGENTS.md` 与 `$DSH_HOME`（默认 `~/.dsh`）。
-- 工作流路由、交接与验收：`codex-global-config/skills/orchestrate-model-workflow/SKILL.md`（Codex 变体）、`zcode-global-config/skills/orchestrate-model-workflow/SKILL.md`（ZCode 变体）、`opencode-global-config/skills/orchestrate-model-workflow/SKILL.md`（opencode 变体）与 `dsh-global-config/skills/orchestrate-model-workflow/SKILL.md`（dsh 变体）。
-- role 本地权限与输出边界：`codex-global-config/agents/ai-vibecode-superpower/`（11 个 toml role：luna / sol / astra 三型，sol 含 gpt-6.1 主力与 gpt-6 同型回退）、`zcode-global-config/agents/ai-vibecode-superpower/`（5 个 md agent）与 `opencode-global-config/agents/ai-vibecode-superpower/`（12 个 md subagent，deepseek 模型）。角色命名统一为 `模型_版本_类型_思考档`（如 `glm_5.3_flash_low`、`gpt_6_astra_max`、`deepseek_v4_flash_luna_high`），同模型同档位冲突时追加职责后缀。dsh 没有角色文件机制，角色只作为 skill 内的模型档与职责选择依据。md agent 的 frontmatter `model` 必须写 ZCode Picker 值 `providerId/modelId`（如 `"account:bigmodel-individual-coding-plan/GLM-5.3-Flash"`，provider 段随实际登录的 Coding Plan 账号走），`thoughtLevel` 单独成键；裸模型名会被 ZCode 静默忽略并回退到父会话模型。当前本仓库 ZCode 的 5 个 md agent 仍固定裸模型名 `deepseek-v4-flash-0731`，其 Picker 值待实际账号确认后替换。
-- 安装与合并逻辑：`install.ps1`、`install.sh`（每平台一个安装器，交互选择客户端或以 `-Client`/位置参数指定，支持 `all` 一次安装全部客户端）；不要直接编辑已安装的全局副本作为最终修改。ZCode 的 md agent 按 manifest 平铺安装到 `~/.zcode/agents/` 顶层（新版宿主只扫描顶层，子目录不参与发现）；旧版安装的 `agents/ai-vibecode-superpower/` 子目录仅在内容与 manifest 完全一致时随安装备份移除。
+- 共享平台文档与工具无关 skills：`shared/`（`docs/system/`、`global-instructions.md`、`agent-toolchain`、`project-doc-planner`、`visual-aesthetics`、`deep-dive-review`、`test-strategy`、`security-audit`、`roles`），由两个安装器共同安装或消费。
+- 全局行为规范唯一事实源：`shared/global-instructions.md`；安装器把其中的 `<GLOBAL_HOME>` 展开为目标 home 后写入 `AGENTS.md`。客户端目录不再保存规范副本，不要重新引入。
+- 工作流路由、交接与验收：`shared/skills/orchestrate-model-workflow/SKILL.md`（四宿主共享；安装时仅注入当前预设的角色清单）；Codex 专属技能资产在 `codex-global-config/skill-assets/`。
+- role 唯一事实源：`shared/roles/`——schema 与翻译规则在 `shared/roles/README.md`，预设数据在 `shared/roles/presets/`。`gpt` 绑定 Codex 12 role（四档分工：luna 读与简单写、terra 主力写、sol 主力评审、astra 深度评审），按主仓库约定维护；`glm` 绑定 ZCode 5 角色；`ds` 绑定 ZCode 3 角色与 opencode 12 角色，统一 `deepseek-v4.1-flash`（ZCode 侧 model 是占位值，需按实际 Picker 填写）。源完整性由 `shared/roles/presets.sha256` 静态校验。仓库不维护任何宿主角色文件；`codex-global-config/agents/` 与 `zcode-global-config/agents/` 已删除，安装时由翻译器按预设生成。角色命名推荐 `模型_版本_类型_思考档`（如 `glm_5.3_flash_low`、`gpt_6_astra_max`、`deepseek_v4_flash_luna_high`），同模型同档位冲突时追加职责后缀。md agent 的 `model` 必须写宿主 Picker 值：ZCode 用 `providerId/modelId`（如 `"account:bigmodel-individual-coding-plan/GLM-5.3-Flash"`，provider 段随实际登录账号走），裸模型名会被 ZCode 静默忽略并回退父会话模型；opencode 用 `provider/model`（如 `opencode-go/deepseek-v4.1-flash`）。
+- opencode 与 dsh 宿主：opencode 沿用 host section `[opencode]`，产物为 flat `agent/*.md`（`mode: subagent`，只读角色加 `permission.edit: deny`）；dsh 没有角色文件机制，安装不渲染角色，只装共享指令、docs 与 skills，角色分层由 `duocai-deepseek` provider 的 `deepseek-v4.1-flash` 及其 `reasoningEfforts` 表达。
+- 安装与合并逻辑：`install.ps1`、`install.sh`（每平台一个安装器，交互选择客户端与预设，或以 `-Client`/`-Preset`、位置参数指定；支持 `all` 一次装全部四客户端；`-UpdateRoleManifest` / `--update-role-manifest` 重写预设 manifest）；不要直接编辑已安装的全局副本作为最终修改。ZCode 与 opencode 的 md agent 按预设渲染名单平铺安装到 `<home>/agents` 或 `<home>/agent` 顶层，产物只做结构校验不做 hash 比对；旧版安装的 `agents/ai-vibecode-superpower/` 子目录仅在结构与角色名单和渲染产物完全一致时随安装备份移除。
 
 ## 修改与验证
 
-1. 修改全局行为、skill 或 role 时，先改本仓库中的权威来源；role 内容变更同时更新其 SHA-256 manifest。
-2. 只有用户要求部署时，运行对应平台的 `install` 脚本并选择目标客户端，核对已安装文件与源文件一致。
+1. 修改全局行为、skill 或预设时，先改本仓库中的权威来源；预设源文件（preset.toml、roles/*.md）变更后必须运行 `-UpdateRoleManifest` / `--update-role-manifest` 更新 `shared/roles/presets.sha256`；新增模型方案只新增预设目录，不改翻译器。
+2. 只有用户要求部署时，运行对应平台的 `install` 脚本并选择目标客户端与预设，核对已安装文件与渲染产物一致。
 3. 保留实际错误和未验证项；不得用未证明兼容的 fallback 隐藏问题。
