@@ -2,9 +2,9 @@
 name: deepseek_v4_pro_sol_xhigh
 description: 只读 Sol/xhigh 未解根因与升级调查角色。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
-  reasoningEffort: xhigh
+  reasoningEffort: max
 permission:
   edit: deny
 ---

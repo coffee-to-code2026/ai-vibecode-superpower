@@ -29,7 +29,7 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 
 角色定义的权威来源是 `<OPENCODE_HOME>/agent`（name、description、mode、model、options.reasoningEffort，只读角色由 `permission.edit: deny` 表达）。角色经 opencode `task` 工具的 `subagent_type` 按名称派发。
 
-角色命名格式为 `模型_版本_类型_思考档`（如 `deepseek_v4_flash_luna_high`），名称本身标明模型与档位；该格式跨客户端统一，只替换模型与档位取值。deepseek 分层：`flash` 档承载 Luna 的常规取证与受控写入，`pro` 档承载 Terra 的受保护执行与 Sol 的独立复审。
+角色命名格式为 `模型_版本_类型_思考档`（如 `deepseek_v4_flash_luna_high`），名称本身标明模型与档位；该格式跨客户端统一，只替换模型与档位取值。12 个角色统一运行 `opencode-go/deepseek-v4.1-flash`（由 `opencode.json` 与本目录 agent frontmatter 共同声明），差异只来自职责、权限与 `options.reasoningEffort`；角色名中的 `flash` / `pro` 前缀沿用统一公式，不代表不同模型。该模型只接受 `low` / `high` / `max` 三档，因此 `xhigh` 后缀的取证角色实际用 `high`、复审角色用 `max`，`medium` 后缀角色实际用 `high`。
 
 - `deepseek_v4_flash_luna_high`：常规跨文件取证、扫描和预审，只读。
 - `deepseek_v4_flash_luna_xhigh`：需要更深局部理解的取证和复杂预审，只读。
@@ -44,7 +44,7 @@ description: "用于复杂开发、跨文件实现或修复、架构设计、Bug
 - `deepseek_v4_pro_sol_xhigh`：证据冲突、根因未证实、缺少可靠 oracle 或需受约束重设计，只读。
 - `deepseek_v4_pro_sol_max`：最高强度的独立复审与最终升级验收，只读。
 
-风险、权限、上下文和验收条件相当且角色可用时，默认优先选择 Luna（flash）；只有职责确实需要受保护执行、复杂定案或独立复审时才选择 Terra 或 Sol（pro）。角色分层沿用统一公式：取证优先选择较低成本档位，写入先在两个 Luna executor 之间选择，受保护写入交给 Terra，复审从 Terra/xhigh 起步，最高强度使用 Sol/max。每次派发前核验当前宿主权限和角色可用性；只有本次明确确认不可用时，才为本次操作选择职责、权限和验收能力等价的 fallback，并保留原始错误和发生时点。等价替代只有向上替补：只读取证角色不可用时按档位向上替补相同只读职责（`deepseek_v4_flash_luna_high` 由 `deepseek_v4_pro_terra_low_readonly` 替代，`deepseek_v4_flash_luna_xhigh` 由 `deepseek_v4_pro_terra_medium_readonly` 替代）；只读复审角色不可用时由档位不低于原角色的 Sol 角色替代（如 `deepseek_v4_pro_terra_xhigh` 由 `deepseek_v4_pro_sol_high` 替代）；两个 Luna executor 是唯一等价写入对，都不可用时没有等价替代。反向降档不构成等价替代；`deepseek_v4_pro_terra_high` 不可用时没有等价替代。无法证明等价时停止并报告。fallback 仅对本次派发生效，是临时且可重新评估的选择；重试、进入下一阶段或再次需要该角色时必须重新探测，恢复后优先回到原始角色。普通超时、证据不足或执行失败不应被静默降级。
+风险、权限、上下文和验收条件相当且角色可用时，默认优先选择较低 `reasoningEffort` 的角色；只有职责确实需要受保护执行、复杂定案或独立复审时才升档。角色分层沿用统一公式：取证先在 low/high 之间选择最低可胜任档，写入先在两个 Luna executor 之间选择，受保护写入交给 Terra，复审从 Terra/xhigh（实际 `high`）起步，最高强度使用 Sol/max。每次派发前核验当前宿主权限和角色可用性；只有本次明确确认不可用时，才为本次操作选择职责、权限和验收能力等价的 fallback，并保留原始错误和发生时点。等价替代只有向上替补：只读取证角色不可用时按档位向上替补相同只读职责（`deepseek_v4_flash_luna_high` 由 `deepseek_v4_pro_terra_low_readonly` 替代，`deepseek_v4_flash_luna_xhigh` 由 `deepseek_v4_pro_terra_medium_readonly` 替代）；只读复审角色不可用时由档位不低于原角色的 Sol 角色替代（如 `deepseek_v4_pro_terra_xhigh` 由 `deepseek_v4_pro_sol_high` 替代）；两个 Luna executor 是唯一等价写入对，都不可用时没有等价替代。反向降档不构成等价替代；`deepseek_v4_pro_terra_high` 不可用时没有等价替代。无法证明等价时停止并报告。fallback 仅对本次派发生效，是临时且可重新评估的选择；重试、进入下一阶段或再次需要该角色时必须重新探测，恢复后优先回到原始角色。普通超时、证据不足或执行失败不应被静默降级。
 
 ## 阶段要求
 

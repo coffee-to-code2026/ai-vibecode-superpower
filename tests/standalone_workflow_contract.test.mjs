@@ -659,25 +659,26 @@ test('opencode workflow skill variant keeps the stages and references deepseek r
   assert.match(text, /fallback 仅对本次派发生效，是临时且可重新评估的选择/);
   assert.match(text, /不得把写入任务派给只读角色/);
   assert.match(text, /风险与回滚、验收、验证、停止条件/);
-  assert.match(text, /`flash` 档承载 Luna 的常规取证与受控写入，`pro` 档承载 Terra 的受保护执行与 Sol 的独立复审/);
+  assert.match(text, /12 个角色统一运行 `opencode-go\/deepseek-v4\.1-flash`/);
+  assert.match(text, /只接受 `low` \/ `high` \/ `max` 三档/);
   assert.match(text, /子代理分发最多 1 层/);
   for (const forbidden of ['CODEX_HOME', 'ZCODE_HOME', 'gpt-5\\.6', 'glm_5\\.3', 'sandbox_mode', 'avsp_']) assert.doesNotMatch(text, new RegExp(forbidden));
 });
 
 test('all twelve managed opencode agents stay hash-addressed with deepseek model routing frontmatter', async () => {
   const expectedAllocation = {
-    'deepseek_v4_flash_luna_high.md': { model: 'merge-ai/deepseek-v4-flash', effort: 'high' },
-    'deepseek_v4_flash_luna_xhigh.md': { model: 'merge-ai/deepseek-v4-flash', effort: 'xhigh' },
-    'deepseek_v4_flash_luna_high_executor.md': { model: 'merge-ai/deepseek-v4-flash', effort: 'high' },
-    'deepseek_v4_flash_luna_xhigh_executor.md': { model: 'merge-ai/deepseek-v4-flash', effort: 'xhigh' },
-    'deepseek_v4_pro_terra_high.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'high' },
-    'deepseek_v4_pro_terra_xhigh.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'xhigh' },
-    'deepseek_v4_pro_terra_xhigh_readonly.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'xhigh' },
-    'deepseek_v4_pro_terra_low_readonly.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'low' },
-    'deepseek_v4_pro_terra_medium_readonly.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'medium' },
-    'deepseek_v4_pro_sol_high.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'high' },
-    'deepseek_v4_pro_sol_xhigh.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'xhigh' },
-    'deepseek_v4_pro_sol_max.md': { model: 'merge-ai/deepseek-v4-pro', effort: 'max' }
+    'deepseek_v4_flash_luna_high.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low' },
+    'deepseek_v4_flash_luna_xhigh.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
+    'deepseek_v4_flash_luna_high_executor.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low' },
+    'deepseek_v4_flash_luna_xhigh_executor.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
+    'deepseek_v4_pro_terra_high.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
+    'deepseek_v4_pro_terra_xhigh.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
+    'deepseek_v4_pro_terra_xhigh_readonly.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
+    'deepseek_v4_pro_terra_low_readonly.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low' },
+    'deepseek_v4_pro_terra_medium_readonly.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
+    'deepseek_v4_pro_sol_high.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high' },
+    'deepseek_v4_pro_sol_xhigh.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' },
+    'deepseek_v4_pro_sol_max.md': { model: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }
   };
   const writerRoles = new Set(['deepseek_v4_flash_luna_high_executor', 'deepseek_v4_flash_luna_xhigh_executor', 'deepseek_v4_pro_terra_high']);
   const lines = (await readFile(opencodeManifestFile, 'utf8')).trim().split(/\r?\n/);
@@ -801,7 +802,7 @@ test('POSIX opencode installer deploys a fresh home with staged agents and place
     for (const expected of ['README.md', 'linux.md', 'macos.md', 'windows.md', 'rg.md', 'ssh.md', '跨系统操作示例.md']) {
       assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
     }
-    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /merge-ai\/deepseek-v4-flash/);
+    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /opencode-go\/deepseek-v4\.1-flash/);
     assert.equal(await readFile(path.join(opencodeHome, 'config.toml'), 'utf8').then(() => true, () => false), false);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -990,7 +991,7 @@ test('POSIX all client deploys all four homes sequentially with per-client trans
     assert.match(await readFile(path.join(codexHome, 'config.toml'), 'utf8'), /^model = "gpt-6\.1-sol"/m);
     assert.equal((await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md')).length, 5);
     assert.equal((await readdir(path.join(opencodeHome, 'agent'))).filter((name) => name.endsWith('.md')).length, 12);
-    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /merge-ai\/deepseek-v4-flash/);
+    assert.match(await readFile(path.join(opencodeHome, 'opencode.json'), 'utf8'), /opencode-go\/deepseek-v4\.1-flash/);
     assert.ok((await readdir(path.join(dshHome, 'skills'))).includes('orchestrate-model-workflow'));
     assert.equal(await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8').then((text) => /<CODEX_HOME>/.test(text)), false);
     assert.match(await readFile(path.join(opencodeHome, 'AGENTS.md'), 'utf8'), /系统文档与命令路由/);

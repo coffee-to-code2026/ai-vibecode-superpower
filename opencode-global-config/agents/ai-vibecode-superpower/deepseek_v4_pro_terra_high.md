@@ -2,7 +2,7 @@
 name: deepseek_v4_pro_terra_high
 description: 一级 Terra/high 契约完备、执行风险分流、保护执行与集成负责人。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
   reasoningEffort: high
 ---

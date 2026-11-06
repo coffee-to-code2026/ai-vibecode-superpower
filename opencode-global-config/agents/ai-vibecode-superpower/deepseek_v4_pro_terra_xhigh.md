@@ -2,9 +2,9 @@
 name: deepseek_v4_pro_terra_xhigh
 description: 只读 Terra/xhigh 有界技术定案与常规复审角色。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
-  reasoningEffort: xhigh
+  reasoningEffort: high
 permission:
   edit: deny
 ---

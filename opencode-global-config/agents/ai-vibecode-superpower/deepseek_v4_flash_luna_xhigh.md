@@ -2,9 +2,9 @@
 name: deepseek_v4_flash_luna_xhigh
 description: 只读 Luna/xhigh 深入取证与复杂预审角色。
 mode: subagent
-model: merge-ai/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 options:
-  reasoningEffort: xhigh
+  reasoningEffort: high
 permission:
   edit: deny
 ---

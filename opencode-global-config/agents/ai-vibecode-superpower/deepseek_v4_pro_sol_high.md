@@ -2,7 +2,7 @@
 name: deepseek_v4_pro_sol_high
 description: 只读 Sol/high 高难技术定案与复杂复审角色。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
   reasoningEffort: high
 permission:

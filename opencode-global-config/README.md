@@ -1,6 +1,6 @@
 # opencode 适配包
 
-本目录把 `ai-vibecode-superpower` 的全局行为规范、agent 角色与 standalone skills 适配为 [opencode](https://opencode.ai) 可用的独立分发，目标模型为 deepseek（默认 `merge-ai/deepseek-v4-flash`，可替换）。Codex 版、ZCode 版与 opencode 版并存，互不覆盖。
+本目录把 `ai-vibecode-superpower` 的全局行为规范、agent 角色与 standalone skills 适配为 [opencode](https://opencode.ai) 可用的独立分发，目标模型为 deepseek（默认 `opencode-go/deepseek-v4.1-flash`，可替换）。Codex 版、ZCode 版与 opencode 版并存，互不覆盖。
 
 ## 内容与映射
 
@@ -18,23 +18,26 @@
 
 每个角色直接声明自己的模型与推理档位（agent 级 `options` 会覆盖 provider 级默认）：
 
+12 个角色统一使用 `opencode-go/deepseek-v4.1-flash`，只靠 `options.reasoningEffort` 区分职责深度：
+
 | 角色 | model | reasoningEffort |
 | --- | --- | --- |
-| `deepseek_v4_flash_luna_high` / `deepseek_v4_flash_luna_high_executor` | `merge-ai/deepseek-v4-flash` | high |
-| `deepseek_v4_flash_luna_xhigh` / `deepseek_v4_flash_luna_xhigh_executor` | `merge-ai/deepseek-v4-flash` | xhigh |
-| `deepseek_v4_pro_terra_high` | `merge-ai/deepseek-v4-pro` | high |
-| `deepseek_v4_pro_terra_xhigh` | `merge-ai/deepseek-v4-pro` | xhigh |
-| `deepseek_v4_pro_terra_xhigh_readonly` | `merge-ai/deepseek-v4-pro` | xhigh |
-| `deepseek_v4_pro_terra_low_readonly` | `merge-ai/deepseek-v4-pro` | low |
-| `deepseek_v4_pro_terra_medium_readonly` | `merge-ai/deepseek-v4-pro` | medium |
-| `deepseek_v4_pro_sol_high` | `merge-ai/deepseek-v4-pro` | high |
-| `deepseek_v4_pro_sol_xhigh` | `merge-ai/deepseek-v4-pro` | xhigh |
-| `deepseek_v4_pro_sol_max` | `merge-ai/deepseek-v4-pro` | max |
+| `deepseek_v4_flash_luna_high` / `deepseek_v4_flash_luna_high_executor` | `opencode-go/deepseek-v4.1-flash` | low |
+| `deepseek_v4_flash_luna_xhigh` / `deepseek_v4_flash_luna_xhigh_executor` | `opencode-go/deepseek-v4.1-flash` | high |
+| `deepseek_v4_pro_terra_high` | `opencode-go/deepseek-v4.1-flash` | high |
+| `deepseek_v4_pro_terra_xhigh` | `opencode-go/deepseek-v4.1-flash` | high |
+| `deepseek_v4_pro_terra_xhigh_readonly` | `opencode-go/deepseek-v4.1-flash` | max |
+| `deepseek_v4_pro_terra_low_readonly` | `opencode-go/deepseek-v4.1-flash` | low |
+| `deepseek_v4_pro_terra_medium_readonly` | `opencode-go/deepseek-v4.1-flash` | high |
+| `deepseek_v4_pro_sol_high` | `opencode-go/deepseek-v4.1-flash` | high |
+| `deepseek_v4_pro_sol_xhigh` | `opencode-go/deepseek-v4.1-flash` | max |
+| `deepseek_v4_pro_sol_max` | `opencode-go/deepseek-v4.1-flash` | max |
 
 - **换模型**：改各 agent frontmatter 的 `model` 行即可；`opencode.json` 的顶层 `model` 只控制主会话（build）默认。
 - **生效层级**：agent 级 `options.reasoningEffort` 覆盖 provider 级 `models.<id>.options`；未显式声明的角色才落到全局 provider 默认。
 - **单角色覆盖**：直接编辑该 agent frontmatter。
-- **分层意图**：Luna(flash，常规取证/受控写入) → pro 更高档给 Terra/Sol(定案、保护执行、独立复审)；`reasoningEffort` 从 low 到 max 递增，低成本经济替代角色用 low/medium。
+- **档位取值**：`deepseek-v4.1-flash` 只接受 `low` / `high` / `max`（`opencode models --verbose` 的 `reasoning_options`），因此角色名里的 `xhigh`、`medium` 只是统一命名公式的后缀，实际档位按上表：取证线 `xhigh`→`high`，复审线 `xhigh`→`max`，`medium`→`high`，与 dsh 变体的 `low` / `high` / `max` 口径一致。
+- **分层意图**：Luna（常规取证/受控写入，`low`/`high`）→ Terra（保护执行、常规复审，`high`/`max`）→ Sol（复杂定案与最高强度复审，`high`/`max`）；角色名保留 `flash`/`pro` 前缀只是沿用统一公式，不再代表不同模型。
 
 ## 安装与部署
 

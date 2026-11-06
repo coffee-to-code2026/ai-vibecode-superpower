@@ -2,9 +2,9 @@
 name: deepseek_v4_pro_terra_xhigh_readonly
 description: 仅在 Sol 只读角色或模型确认不可用时,替代同一复审职责。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
-  reasoningEffort: xhigh
+  reasoningEffort: max
 permission:
   edit: deny
 ---

@@ -2,7 +2,7 @@
 name: deepseek_v4_pro_terra_low_readonly
 description: 仅替代不可用的 Luna/high 只读阶段。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
   reasoningEffort: low
 permission:

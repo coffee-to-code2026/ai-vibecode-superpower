@@ -2,7 +2,7 @@
 name: deepseek_v4_pro_sol_max
 description: 只读 Sol/max 最高强度复审与最终升级验收角色。
 mode: subagent
-model: merge-ai/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 options:
   reasoningEffort: max
 permission:
