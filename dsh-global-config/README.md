@@ -33,6 +33,26 @@ dsh 没有独立 subagent 角色文件机制（区别于 Codex、ZCode 与 openc
 
 安装脚本只探测并提示模型档与 `reasoningEfforts` 是否已声明（检查 `$DSH_HOME/settings.yaml` 与 `$DSH_HOME/profiles/*/cordis.patch.yml`），**不写入或覆盖** dsh 的任何模型配置。
 
+### 子代理路由白名单（派发能否成功的前提）
+
+dsh 的 `subagent` 工具对显式 `provider`/`model`/`reasoning_effort` 有白名单约束：策略缺失时只允许沿用父会话路由，策略存在时只允许 `allowedModels` 里的组合。因此 profile patch 里的两处必须一致：
+
+```yaml
+- id: agent-default-model
+  config:
+    provider: magpie-responses
+    model: "duocai/deepseek-v4.1-flash"
+    reasoningEffort: "max"
+- id: subagent-model-selection-settings
+  config:
+    enabled: true
+    allowedModels:
+      - provider: magpie-responses
+        model: duocai/deepseek-v4.1-flash   # 必须与 agent-default-model 的实际路由一致
+```
+
+白名单缺少默认路由时，任何带档位的委派都会以 `child LLM route "..." is not allowed for this Session` 失败，主代理随后退回自己执行，表现为「很少协作」。另外 `reasoning_effort` 不能单独传，必须同时给 `provider` 与 `model`；策略在会话创建时记录，改完配置需重启 dsh web 并新开会话。
+
 ## 安装与部署
 
 ```sh

@@ -717,7 +717,7 @@ $clientProfiles = [ordered]@{
     dsh = @{
         Label = 'dsh'; HomeEnv = 'DSH_HOME'; DefaultHome = '.dsh'; RoleKind = 'none'; HostSection = ''; DefaultPreset = ''; Placeholder = 'DSH_HOME'
         RolesInstall = 'none'; RolesDir = ''; ConfigMode = 'none'
-        RoleRoute = 'dsh 不安装角色文件：按模型档 `low` / `high` / `max` 直接表达职责深度，provider 需声明 `deepseek-v4.1-flash` 与 `reasoningEfforts`。'
+        RoleRoute = 'dsh 不安装角色文件：委派默认沿用宿主父路由，不要指定 provider/model；需要区分职责深度时，在同一父路由上传 `provider`、`model` 与 `reasoning_effort`（`low` / `high` / `max`）。显式换路由只允许宿主 `allowedModels` 白名单内的组合，越界会被拒绝。'
         Instructions = Join-Path $root 'shared\global-instructions.md'
         Docs = Join-Path $root 'dsh-global-config\docs'
         Skills = @(
