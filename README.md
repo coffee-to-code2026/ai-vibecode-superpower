@@ -1,8 +1,8 @@
 # ai-vibecode-superpower
 
-> 把 Codex、ZCode、opencode 与 DeepSeek Harness 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
+> 把 Codex、ZCode 与 DeepSeek Harness 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
 
-`ai-vibecode-superpower` 是可安装的 Codex / ZCode / opencode / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。四个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。
+`ai-vibecode-superpower` 是可安装的 Codex / ZCode / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。三个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。
 
 ## 你真正得到的提升
 
@@ -36,9 +36,9 @@ flowchart LR
     end
 
     VERIFY --> CRITIQUE{"Critique · 独立末端质量门<br/>验收、范围、验证与风险是否闭环？"}
-    CRITIQUE -->|"独立复审与验收通过"| PROMOTE["Promote · 可信交付<br/>速度 × 智力 × 成本效率"]
+    CRITIQUE -->|"实施验收通过，或已完成约定评审"| PROMOTE["Promote · 交付实施结果或评审报告"]
     PROMOTE --> DELIVERY(["可信交付完成"])
-    CRITIQUE -->|"发现问题"| REPAIR["精确修复<br/>重新验证，并按需要提高审查强度"]
+    CRITIQUE -->|"实施任务有授权范围内的阻断问题"| REPAIR["精确修复<br/>重新验证，并按需要提高审查强度"]
     REPAIR --> WORK
 
     classDef start fill:#0b1220,stroke:#38bdf8,color:#f8fafc,stroke-width:2px;
@@ -51,7 +51,7 @@ flowchart LR
     class PROMOTE,DELIVERY,DIRECT_DELIVERY result;
 ```
 
-复杂任务用 `Explore → Plan → Work → Critique → Promote` 表达主线：`Explore` 是取证，`Plan` 是定案与契约，`Work` 包含实施和集成验证，`Critique` 是独立复审，`Promote` 仅表示在验收通过后允许可信交付，不授权额外发布或部署。简单问答、只读查询或单文件且边界清晰低风险的直接任务不进入该闭环；有改动时运行贴近改动、再按影响扩大的验证后交付。
+复杂任务按 `Explore → Plan → Work → Critique → Promote` 推进，依次取证、定案、执行、复审和交付。实施任务在验收通过后交付改动。仅评审时，交付物是有证据的报告，即使被审对象未通过也可以完成评审。发布或部署需要相应授权。简单问答、只读查询或边界清晰的单文件低风险整理可直接完成，有改动时按影响范围验证。
 
 这不是“多开几个 agent”。它是一套明确分工的工程闭环：低成本工作尽量并行和复用，高强度判断只在证据不足、风险上升或需要独立复查时介入；每次交付都要经过与任务风险相称的验证。
 
@@ -68,9 +68,18 @@ flowchart LR
 
 ## 快速安装
 
-每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择客户端（Codex / ZCode / opencode / DSH / All）和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。一次装全部四客户端可指定 `all`（`sh ./install.sh all` 或 `.\install.ps1 -Client all`），按注册表顺序逐个事务安装，任一失败即停止。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。
+每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择预设来源（内置/外置）、客户端和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。本分支的安装器额外提供 `dsh` 客户端（不消费预设，只装共享指令、docs 与 skills）与 `all` 一次装 Codex、ZCode、dsh。
 
-**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设（`gpt`、`glm`、`ds`）翻译生成的宿主配置。`gpt` 供 Codex 使用并绑定主仓库的 12 role；`glm` 供 ZCode 使用；`ds` 供 ZCode（3 角色）、opencode（12 角色）与 dsh（无角色）使用，统一 `deepseek-v4.1-flash`。预设只绑定模型与职责；想换模型或混合模型时，复制一个预设目录、把各角色的 `model` 改成你宿主里实际可用的模型 ID 即可，详见 [`shared/roles/README.md`](shared/roles/README.md)。`ds` 预设的 ZCode `model` 是占位值，安装前必须改成你的实际 Picker 值。
+**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设（如 `glm`、`gpt`、`ds`）翻译生成的宿主配置。`gpt`（Codex）可直接使用；ZCode 的 `glm` / `ds` 使用 `local:` 键，需要一次性创建 `~/.ai-vibecode-superpower/model-bindings.toml`（Windows 为 `%USERPROFILE%\.ai-vibecode-superpower\model-bindings.toml`），填入当前 ZCode Picker 中的实际 `providerId/modelId`：
+
+```toml
+[zcode]
+glm_flash = "<your-glm-plan>/GLM-5.3-Flash"
+glm_main  = "<your-glm-plan>/GLM-5.4"
+ds_flash  = "<your-deepseek-provider>/<your-deepseek-model>"
+```
+
+只需提供所选预设引用的键，缺失时安装会直接报错。外部预设写具体 `provider/model` 时仍兼容、不需要绑定文件；写 `local:` 时同样走绑定层。要用其他模型或混合模型（如 GPT 写码 + GLM 复审）时，复制一个预设目录并修改角色 `model` 即可，详见 [`shared/roles/README.md`](shared/roles/README.md)。预设也可以放在仓库外：固定目录为 `~/.ai-vibecode-superpower/presets/`，安装时选择 External 来源或传 `--external` / `-External`，不会修改仓库。安装交互会先选内置/外置来源，再选客户端，然后只列出支持该客户端的预设并标注默认值。
 
 ### Codex
 
@@ -84,12 +93,14 @@ flowchart LR
 
 ```powershell
 & .\install.ps1 -Client codex
+& .\install.ps1 -Client codex -Preset codex-local -External   # 外部预设
 ```
 
 **macOS 或 Linux**：
 
 ```sh
 sh ./install.sh codex
+sh ./install.sh codex --external codex-local   # 外部预设
 ```
 
 可在 Codex 运行时安装，无需先退出应用；运行中的应用此后仍可能把配置覆盖回去。安装完成后完全重启 Codex Desktop 或 Codex CLI 进程，在新会话中使用 standalone skill，并按下方清单核对受管配置是否仍在。若使用 CC-Switch，请确认它没有覆盖安装脚本写入的 Codex 配置。
@@ -97,7 +108,7 @@ sh ./install.sh codex
 如果配置看起来没有生效（包括在 Codex 运行期间安装的情况），可核对以下配置是否仍存在：
 
 ```toml
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 sandbox_mode = "danger-full-access"
 approval_policy = "on-request"
@@ -114,35 +125,26 @@ goals = true
 ### ZCode
 
 - 可在 ZCode 会话运行时安装；安装成功后重启 ZCode，使 `~/.zcode/agents` 的角色和 `~/.zcode/skills` 生效。
-- ZCode 使用 `ds` 预设（默认 3 个角色：2 读 1 写，复审/终审由 `ds_4.1_flash_max` 兼任）或 `glm` 预设（5 个角色）；角色由所选预设翻译生成，命名与职责见 [`shared/roles/README.md`](shared/roles/README.md) 与预设文件。
+- 角色由所选预设（默认 `glm`，5 个角色）翻译生成；命名公式与各角色职责见 [`shared/roles/README.md`](shared/roles/README.md) 与预设文件。换个预设，同一套安装流程生成不同的角色集合。
+- 内置 `glm` / `ds` 的 `model` 为 `local:` 键；先按“角色预设”创建绑定文件，再运行安装器。缺失绑定会安装失败；外部预设写具体 `provider/model` 时不需要绑定文件。
 - 安装器只管理 `AGENTS.md`、`docs/`、按所选预设渲染后平铺安装到 `~/.zcode/agents/` 顶层的 md agent（新版 ZCode 宿主只扫描该目录顶层，子目录不参与发现）和受管的 skills；不修改 ZCode 的 `cli/`、`v2/`、插件缓存或用户自建的其它 skills/agents。已有的 `AGENTS.md` 会先备份再替换。
 
 **Windows（PowerShell 7）**，在仓库根目录运行：
 
 ```powershell
-& .\install.ps1 -Client zcode            # 交互选择预设
+& .\install.ps1 -Client zcode            # 交互选择来源与预设
 & .\install.ps1 -Client zcode -Preset glm
-& .\install.ps1 -Client zcode -Preset D:\my-presets\deepseek   # 自定义预设目录
+& .\install.ps1 -Client zcode -Preset zcode-ds -External   # 外部预设
+& .\install.ps1 -Client zcode -Preset D:\my-presets\deepseek   # 任意自定义预设目录
 ```
 
 **macOS 或 Linux**：
 
 ```sh
-sh ./install.sh zcode          # 交互选择预设
+sh ./install.sh zcode          # 交互选择来源与预设
 sh ./install.sh zcode glm
+sh ./install.sh zcode --external zcode-ds   # 外部预设
 ```
-
-### opencode
-
-opencode 适配以 deepseek 为目标模型：12 个角色按同一公式 `模型_版本_类型_思考档` 命名为 `deepseek_v4_*`，映射为安装到 `~/.config/opencode/agent/` 的 subagent；分发全局行为规范（含 `<OPENCODE_HOME>/docs` 系统文档路由）、两个 skill（`orchestrate-model-workflow` 与 `agent-toolchain`，后者 `configure --config opencode` 写项目 `opencode.json` 的 `mcp.codegraph`）和默认 `opencode.json`。安装器管理 `AGENTS.md`、`docs/`、`agent/` 与受管 skills；已有的 `opencode.json` 不会覆盖，需按提示手动合并 `model` 字段。
-
-**macOS 或 Linux**：
-
-```sh
-sh ./install.sh opencode
-```
-
-> 参考实现（独立安装脚本）安装的旧版 `avsp-*` 角色与本版新命名不同；升级前请先手动清理旧版受管文件。
 
 ### DSH
 
@@ -166,11 +168,11 @@ sh ./install.sh dsh
 | [`deep-dive-review`](shared/skills/deep-dive-review/SKILL.md) | 交付后/上线前对需求或模块做多轮深挖质量审查 | 覆盖矩阵穷举、对抗证伪、裁决过滤与扩散收敛的台账与终报；默认只出报告，显式授权后修复。 |
 | [`orchestrate-model-workflow`](shared/skills/orchestrate-model-workflow/SKILL.md) | 跨文件实现、复杂取证或独立验收 | 按证据和风险选择 role，并保留可核对的验证闭环。 |
 | [`project-doc-planner`](shared/skills/project-doc-planner/SKILL.md) | 新项目或大型改造的文档规划 | 可维护的项目级文档结构。 |
-| [`test-strategy`](shared/skills/test-strategy/SKILL.md) | 小功能/修复需要选测试、避免全量或过度测试时 | 功能基线全项目 ≤5 分钟；场景/性能按需另计。 |
+| [`test-strategy`](shared/skills/test-strategy/SKILL.md) | 需要判断改动影响哪些可观察行为、该运行哪些测试时 | 复用现有测试入口，按影响与验证成本选择测试范围。 |
 | [`security-audit`](shared/skills/security-audit/SKILL.md) | 源码/配置/供应链及授权范围内的部署、主机与云安全审计；上线前体检、PR 安全审查 | 攻击者视角、外部核实、证据链与覆盖台账；`exhaustive` 模式做多视角穷举。 |
 | [`visual-aesthetics`](shared/skills/visual-aesthetics/SKILL.md) | 视觉呈现是任务目标、改动对象或验收条件时 | 按需求与情境选用审美原理，依据实际呈现检查效果。 |
 
-`orchestrate-model-workflow` 是四宿主共享的单一 skill（[shared/skills/orchestrate-model-workflow](shared/skills/orchestrate-model-workflow/SKILL.md)）；安装时按当前预设注入该宿主的角色清单，因此四个宿主读到的是同一套流程与各自的角色。
+`orchestrate-model-workflow` 是三宿主共享的单一 skill（[shared/skills/orchestrate-model-workflow](shared/skills/orchestrate-model-workflow/SKILL.md)）；安装时按当前预设注入该宿主的角色清单；dsh 无角色文件，注入的是模型档说明。
 
 例如：“使用 `agent-toolchain` skill 给这个项目接入工具链”，或“使用 `orchestrate-model-workflow` skill 组织这个复杂任务”。工具链接入完成后，普通开发不需要再次触发 `agent-toolchain` skill。
 
@@ -178,7 +180,7 @@ sh ./install.sh dsh
 
 - [`orchestrate-model-workflow`](shared/skills/orchestrate-model-workflow/SKILL.md)：工作流路由、交接与验收规范。
 - [角色预设与翻译器规范](shared/roles/README.md) / [内置预设](shared/roles/presets/)：角色 schema、翻译规则、内置预设与自定义方法。
-- [opencode 适配包](opencode-global-config/README.md) / [DeepSeek（dsh）适配包](dsh-global-config/README.md)：两个新增宿主的模型分层与安装说明。
-- [统一安装器：Windows](install.ps1) / [macOS/Linux](install.sh)（交互选择或指定 `codex` / `zcode` / `opencode` / `dsh` 客户端与预设）。
+- [DeepSeek（dsh）适配包](dsh-global-config/README.md)：dsh 的模型分层与安装说明。
+- [统一安装器：Windows](install.ps1) / [macOS/Linux](install.sh)（交互选择或指定 `codex` / `zcode` / `dsh` 客户端与预设）。
 
 问题或建议：QQ群 `1105515344`

@@ -1,11 +1,10 @@
-# DeepSeek 预设：单模型 deepseek-v4.1-flash，按宿主给出不同角色集。
-# ZCode 3 档（2 读 1 写，复审/终审由写入档承担）；opencode 12 角色覆盖取证/写入/复审全槽位。
-# ZCode 的 model 是占位值：安装前必须改成你 ZCode Picker 里的实际值（格式 providerId/modelId，
-# provider 段随你登录的账号走）；不改会导致子代理启动失败。
-description = "DeepSeek 预设：单模型 deepseek-v4.1-flash，ZCode 3 角色 / opencode 12 角色。"
+# DeepSeek 预设：单模型 deepseek-v4.1-flash 拆 3 档（2 读 1 写，复审/终审由写入档承担）。
+# ZCode 的 providerId/modelId 随账号与自建 provider 变化，预设只写 local:<key>；
+# 安装时从 ~/.ai-vibecode-superpower/model-bindings.toml 的 [zcode] 小节解析实际值。
+description = "DeepSeek 预设：ZCode 3 角色绑定 deepseek-v4.1-flash（2 读 1 写，审核由 max 档承担）。"
 
 [zcode]
-model = "account:deepseek-coding-plan/deepseek-v4.1-flash"
+model = "local:ds_flash"
 
 [[zcode.role]]
 id = "flash_low"
@@ -31,90 +30,3 @@ skill_desc = "写代码主力与复审终审（同一角色按委派类型二选
 effort = "max"
 readonly = false
 color = "green"
-
-[opencode]
-model = "opencode-go/deepseek-v4.1-flash"
-
-[[opencode.role]]
-id = "luna_high"
-name = "deepseek_v4_flash_luna_high"
-description = "只读 Luna 常规取证与实施后预审。"
-effort = "basic"
-readonly = true
-
-[[opencode.role]]
-id = "luna_high_executor"
-name = "deepseek_v4_flash_luna_high_executor"
-description = "由主代理直接委派的 Luna 常规契约执行叶节点。"
-effort = "basic"
-readonly = false
-
-[[opencode.role]]
-id = "luna_xhigh"
-name = "deepseek_v4_flash_luna_xhigh"
-description = "只读 Luna 深入取证与复杂预审。"
-effort = "deep"
-readonly = true
-
-[[opencode.role]]
-id = "luna_xhigh_executor"
-name = "deepseek_v4_flash_luna_xhigh_executor"
-description = "由主代理直接委派的 Luna 深入契约执行叶节点。"
-effort = "deep"
-readonly = false
-
-[[opencode.role]]
-id = "terra_high"
-name = "deepseek_v4_pro_terra_high"
-description = "一级 Terra 契约完备、执行风险分流、保护执行与集成负责人。"
-effort = "deep"
-readonly = false
-
-[[opencode.role]]
-id = "terra_xhigh"
-name = "deepseek_v4_pro_terra_xhigh"
-description = "只读复核定案与常规审查角色。"
-effort = "deep"
-readonly = true
-
-[[opencode.role]]
-id = "terra_xhigh_readonly"
-name = "deepseek_v4_pro_terra_xhigh_readonly"
-description = "仅在 Sol 只读角色或模型确认不可用时替代同一复审职责。"
-effort = "max"
-readonly = true
-
-[[opencode.role]]
-id = "terra_low_readonly"
-name = "deepseek_v4_pro_terra_low_readonly"
-description = "仅在 Luna 常规只读角色确认不可用时替代同一取证职责。"
-effort = "basic"
-readonly = true
-
-[[opencode.role]]
-id = "terra_medium_readonly"
-name = "deepseek_v4_pro_terra_medium_readonly"
-description = "仅在 Luna 深入只读角色确认不可用时替代同一取证职责。"
-effort = "deep"
-readonly = true
-
-[[opencode.role]]
-id = "sol_high"
-name = "deepseek_v4_pro_sol_high"
-description = "只读多约束、跨域或高复杂度独立复审。"
-effort = "deep"
-readonly = true
-
-[[opencode.role]]
-id = "sol_xhigh"
-name = "deepseek_v4_pro_sol_xhigh"
-description = "只读证据冲突、根因未证实的升级调查与受约束重设计。"
-effort = "max"
-readonly = true
-
-[[opencode.role]]
-id = "sol_max"
-name = "deepseek_v4_pro_sol_max"
-description = "只读最高强度独立复审与最终升级验收。"
-effort = "max"
-readonly = true

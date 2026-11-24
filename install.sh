@@ -91,6 +91,8 @@ normalize_absolute_path() {
 }
 
 presets_root=$script_dir/shared/roles/presets
+external_presets_root=${HOME:+$HOME/.ai-vibecode-superpower/presets}
+model_bindings_file=${HOME:+$HOME/.ai-vibecode-superpower/model-bindings.toml}
 preset_manifest=$script_dir/shared/roles/presets.sha256
 
 normalized_lf_sha256() {
@@ -152,42 +154,112 @@ if [ "${1:-}" = "--update-role-manifest" ]; then
     exit 0
 fi
 
+# ---- 参数解析：支持 --external；client/preset 仍为位置参数 ----
+
+external_presets=0
+external_presets_prepared=0
+positional_client=
+preset_input=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --external)
+            external_presets=1
+            shift
+            ;;
+        -h|--help)
+            printf '%s\n' 'Usage: sh install.sh [--external] <codex|zcode|dsh|all> [preset]'
+            exit 0
+            ;;
+        --)
+            shift
+            while [ "$#" -gt 0 ]; do
+                if [ -z "$positional_client" ]; then
+                    positional_client=$1
+                elif [ -z "$preset_input" ]; then
+                    preset_input=$1
+                else
+                    die "Unexpected argument: $1"
+                fi
+                shift
+            done
+            ;;
+        -*)
+            die "Unknown option: $1"
+            ;;
+        *)
+            if [ -z "$positional_client" ]; then
+                positional_client=$1
+            elif [ -z "$preset_input" ]; then
+                preset_input=$1
+            else
+                die "Unexpected argument: $1"
+            fi
+            shift
+            ;;
+    esac
+done
+
+# ---- 预设来源选择：交互模式且未指定预设时，先选内置/外置 ----
+
+if [ -z "$preset_input" ] && [ "$external_presets" = 0 ] && [ -t 0 ]; then
+    printf '%s\n' 'Select the preset source:' \
+        "  1) Built-in ($presets_root) [default]" \
+        "  2) External ($external_presets_root)"
+    printf 'Enter number or name (b/e, q to quit): '
+    read -r source_choice
+    case "$source_choice" in
+        [qQ]) exit 0 ;;
+        ''|1|[bB]|[bB]uiltin) external_presets=0 ;;
+        2|[eE]|[eE]xternal)
+            if [ -z "$external_presets_root" ]; then
+                die 'HOME is not set; cannot resolve external preset directory'
+            fi
+            external_presets=1
+            preset_search_root=$external_presets_root
+            if [ ! -d "$preset_search_root" ]; then
+                mkdir -p "$preset_search_root" || die "Could not create external preset directory: $preset_search_root"
+            fi
+            printf 'External preset directory: %s\n' "$preset_search_root"
+            external_presets_prepared=1
+            ;;
+        *) die "Invalid selection: $source_choice" ;;
+    esac
+fi
+
 # ---- 客户端选择：位置参数优先；无参数且为交互终端时进入菜单；否则报用法并退出 ----
 
-client=${1:-}
+client=$positional_client
 if [ -z "$client" ]; then
     if [ -t 0 ]; then
-        printf '%s\n' 'Select the client to install:' '  1) Codex' '  2) ZCode' '  3) opencode' '  4) DSH' '  5) All'
+        printf '%s\n' 'Select the client to install:' '  1) Codex' '  2) ZCode' '  3) DSH' '  4) All'
         printf 'Enter number or name (q to quit): '
         read -r client_choice
         case "$client_choice" in
             1|[cC]odex) client=codex ;;
             2|[zZ][cC]ode) client=zcode ;;
-            3|[oO]pencode) client=opencode ;;
-            4|[dD][sS][hH]) client=dsh ;;
-            5|[aA][lL][lL]) client=all ;;
+            3|[dD][sS][hH]) client=dsh ;;
+            4|[aA][lL][lL]) client=all ;;
             [qQ]) exit 0 ;;
             *) die "Invalid selection: $client_choice" ;;
         esac
     else
-        die 'No client specified. Usage: sh install.sh <codex|zcode|opencode|dsh|all> [preset]'
+        die 'No client specified. Usage: sh install.sh <codex|zcode|dsh|all> [preset] [--external]'
     fi
 fi
 case "$client" in
     [cC]odex) client=codex ;;
     [zZ][cC]ode) client=zcode ;;
-    [oO]pencode) client=opencode ;;
     [dD][sS][hH]) client=dsh ;;
     [aA][lL][lL]) client=all ;;
-    *) die "Unknown client: $client (supported: codex|zcode|opencode|dsh|all)" ;;
+    *) die "Unknown client: $client (supported: codex|zcode|dsh|all)" ;;
 esac
 
-# 四客户端依次事务安装：任一失败立即停止，不继续后续客户端。
+# Codex 与 ZCode 完全跟随上游；额外只加 dsh（无角色文件）。任一失败立即停止。
 if [ "$client" = all ]; then
-    for all_client in codex zcode opencode dsh; do
+    for all_client in codex zcode dsh; do
         case "$all_client" in
             codex) all_preset=gpt ;;
-            zcode|opencode) all_preset=ds ;;
+            zcode) all_preset=glm ;;
             *) all_preset= ;;
         esac
         printf '\n=== installing %s ===\n' "$all_client"
@@ -197,7 +269,7 @@ if [ "$client" = all ]; then
             sh "$0" "$all_client" || { printf 'Client %s failed; remaining clients were skipped.\n' "$all_client" >&2; exit 1; }
         fi
     done
-    printf '\nAll four clients installed.\n'
+    printf '\nAll clients installed.\n'
     exit 0
 fi
 
@@ -235,27 +307,10 @@ case "$client" in
         roles_dir_name=agents
         config_mode=none
         host_section=zcode
-        default_preset=ds
+        default_preset=glm
         placeholder=ZCODE_HOME
         source_instructions=$script_dir/shared/global-instructions.md
         source_docs=$script_dir/zcode-global-config/docs
-        skill_assets_dir=
-        skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
-        ;;
-    opencode)
-        client_label=opencode
-        home_env=OPENCODE_HOME
-        default_home=.config/opencode
-        role_kind=mdopencode
-        roles_install=flat
-        roles_dir_name=agent
-        config_mode=opencode-json
-        host_section=opencode
-        default_preset=ds
-        placeholder=OPENCODE_HOME
-        source_instructions=$script_dir/shared/global-instructions.md
-        source_docs=$script_dir/opencode-global-config/docs
-        source_config=$script_dir/opencode-global-config/opencode.json
         skill_assets_dir=
         skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
         ;;
@@ -315,8 +370,8 @@ parse_preset_header() {
                         sub(/\.role$/, "", header)
                         print header; print 1; exit 0
                     }
-                    # [<host>]：必须单括号形式且 host ∈ {zcode, codex, opencode}（ps1:111 白名单）
-                    if (header != "zcode" && header != "codex" && header != "opencode") exit 1
+                    # [<host>]：必须单括号形式且 host ∈ {zcode, codex}（ps1:111 白名单）
+                    if (header != "zcode" && header != "codex") exit 1
                     print header; print 0; exit 0
                 }
             }
@@ -432,10 +487,8 @@ read_preset() {
     P_ROLES=0
     P_HOST_zcode_SET=0
     P_HOST_codex_SET=0
-    P_HOST_opencode_SET=0
     P_HOST_zcode_MODEL_SET=0
     P_HOST_codex_MODEL_SET=0
-    P_HOST_opencode_MODEL_SET=0
     rp_host=
     rp_role=
 
@@ -514,6 +567,219 @@ read_preset() {
 
     if [ "$P_DESC_SET" = 0 ]; then preset_fail "Preset description missing: $rp_file"; fi
     if [ "$P_SECTION_COUNT" = 0 ]; then preset_fail "Preset has no host section: $rp_file"; fi
+}
+
+# ---- 本地模型绑定：~/.ai-vibecode-superpower/model-bindings.toml（只读，不属于安装产物） ----
+
+# 绑定值校验：两个宿主都拒绝空值、local: 前缀和控制字符；ZCode 另要求无空白的 providerId/modelId，Codex 只要求非空。
+validate_model_binding_value() {
+    vmbv_host=$1
+    vmbv_value=$2
+    vmbv_ctx=$3
+    case "$vmbv_value" in
+        local:*) die "Invalid model binding in $vmbv_ctx: value must not start with local:" ;;
+    esac
+    if [ -z "$vmbv_value" ]; then
+        die "Invalid model binding in $vmbv_ctx: value must not be empty"
+    fi
+    # 固定 C locale 按 UTF-8 字节识别 Unicode Cc 和 White_Space，ENVIRON 保留原始反斜杠和换行。
+    if ! vmbv_invalid=$(MODEL_BINDING_VALUE="$vmbv_value" MODEL_BINDING_HOST="$vmbv_host" LC_ALL=C awk '
+        BEGIN {
+            value = ENVIRON["MODEL_BINDING_VALUE"]
+            if (value ~ /[[:cntrl:]]/ || value ~ /\302[\200-\237]/) print "control characters"
+            else if (ENVIRON["MODEL_BINDING_HOST"] == "zcode" &&
+                     value ~ / |\302\240|\341\232\200|\342\200[\200-\212]|\342\200\250|\342\200\251|\342\200\257|\342\201\237|\343\200\200/) print "whitespace"
+        }
+    '); then
+        die "Could not validate model binding in $vmbv_ctx"
+    fi
+    if [ -n "$vmbv_invalid" ]; then
+        die "Invalid model binding in $vmbv_ctx: value must not contain $vmbv_invalid"
+    fi
+    if [ "$vmbv_host" = zcode ]; then
+        case "$vmbv_value" in
+            */*) ;;
+            *) die "Invalid model binding in $vmbv_ctx: value must be providerId/modelId" ;;
+        esac
+        vmbv_provider=${vmbv_value%%/*}
+        vmbv_model=${vmbv_value#*/}
+        if [ -z "$vmbv_provider" ] || [ -z "$vmbv_model" ]; then
+            die "Invalid model binding in $vmbv_ctx: providerId and modelId must be non-empty"
+        fi
+    fi
+}
+
+# 按行解析绑定文件；只保存当前宿主小节的 key/value/行号，另一小节仅做结构校验。
+# key 允许 '-'，不能直接拼进 shell 变量名，故按序号保存并以 mb_find_binding 查询。
+mb_find_binding() {
+    MB_FOUND=0
+    MB_FOUND_VALUE=
+    MB_FOUND_LINE=
+    mbf_idx=1
+    while [ "$mbf_idx" -le "${MB_COUNT:-0}" ]; do
+        if [ "$(pget "MB_KEY_${mbf_idx}")" = "$1" ]; then
+            MB_FOUND=1
+            MB_FOUND_VALUE=$(pget "MB_VAL_${mbf_idx}"; printf X)
+            MB_FOUND_VALUE=${MB_FOUND_VALUE%X}
+            MB_FOUND_LINE=$(pget "MB_LINE_${mbf_idx}")
+            return 0
+        fi
+        mbf_idx=$((mbf_idx+1))
+    done
+    return 1
+}
+
+read_model_bindings() {
+    mb_file=$1
+    mb_target_host=$2
+    MB_COUNT=0
+    MB_SEEN_KEYS_zcode=
+    MB_SEEN_KEYS_codex=
+    mb_seen_table_zcode=0
+    mb_seen_table_codex=0
+    mb_section=
+    mb_lineno=0
+    mb_bom=$(printf '\357\273\277')
+    mb_first=1
+    while IFS= read -r mb_line || [ -n "$mb_line" ]; do
+        mb_lineno=$((mb_lineno+1))
+        if [ "$mb_first" = 1 ]; then
+            mb_first=0
+            mb_line=${mb_line#"$mb_bom"}
+        fi
+        mb_trim=$(trim_ws "$mb_line")
+        if [ -z "$mb_trim" ]; then continue; fi
+        case "$mb_trim" in '#'*) continue ;; esac
+        case "$mb_trim" in
+            '['*)
+                case "$mb_trim" in
+                    '[zcode]')
+                        if [ "$mb_seen_table_zcode" = 1 ]; then
+                            die "Repeated model binding table in $mb_file:$mb_lineno: $mb_trim"
+                        fi
+                        mb_seen_table_zcode=1
+                        mb_section=zcode
+                        ;;
+                    '[codex]')
+                        if [ "$mb_seen_table_codex" = 1 ]; then
+                            die "Repeated model binding table in $mb_file:$mb_lineno: $mb_trim"
+                        fi
+                        mb_seen_table_codex=1
+                        mb_section=codex
+                        ;;
+                    *) die "Unsupported model binding table in $mb_file:$mb_lineno: $mb_trim" ;;
+                esac
+                continue
+                ;;
+        esac
+        if [ -z "$mb_section" ]; then
+            die "Unsupported model binding line in $mb_file:$mb_lineno: $mb_trim (expected [zcode] or [codex] section first)"
+        fi
+        case "$mb_trim" in
+            *=*) mb_key=$(trim_ws "${mb_trim%%=*}"); mb_value_raw=${mb_trim#*=} ;;
+            *) die "Unsupported model binding line in $mb_file:$mb_lineno: $mb_trim" ;;
+        esac
+        if ! printf '%s' "$mb_key" | LC_ALL=C grep -Eq '^[A-Za-z][A-Za-z0-9_-]*$'; then
+            die "Unsupported model binding key in $mb_file:$mb_lineno: $mb_key"
+        fi
+        mb_seen=$(pget "MB_SEEN_KEYS_${mb_section}")
+        case " $mb_seen " in
+            *" $mb_key "*) die "Repeated model binding key in $mb_file:$mb_lineno: $mb_section/$mb_key" ;;
+        esac
+        pset "MB_SEEN_KEYS_${mb_section}" "${mb_seen:+$mb_seen }$mb_key"
+        mb_value_trim=$(trim_ws "$mb_value_raw")
+        case "$mb_value_trim" in
+            '"'*'"') ;;
+            *) die "Model binding value must be a double-quoted string in $mb_file:$mb_lineno: $mb_section/$mb_key" ;;
+        esac
+        PRESET_QUIET=0
+        parse_preset_scalar "$mb_value_raw" "$mb_file:$mb_lineno ($mb_section/$mb_key)"
+        if [ "$mb_section" = "$mb_target_host" ]; then
+            MB_COUNT=$((MB_COUNT+1))
+            pset "MB_KEY_${MB_COUNT}" "$mb_key"
+            pset "MB_VAL_${MB_COUNT}" "$PSV"
+            pset "MB_LINE_${MB_COUNT}" "$mb_lineno"
+        fi
+    done < "$mb_file"
+}
+
+# 选择角色覆盖值或宿主默认值；哨兵保留命令替换末尾的换行供校验。
+get_binding_effective_model() {
+    RMB_EFFECTIVE=
+    if [ "$(pget "P_R${1}_SET_model")" = 1 ]; then
+        RMB_EFFECTIVE=$(pget "P_R${1}_model"; printf X)
+    elif [ "$(pget "P_HOST_${2}_MODEL_SET")" = 1 ]; then
+        RMB_EFFECTIVE=$(pget "P_HOST_${2}_MODEL"; printf X)
+    else
+        return 0
+    fi
+    RMB_EFFECTIVE=${RMB_EFFECTIVE%X}
+}
+
+# 遍历当前宿主角色收集 local:<key>，解析绑定并回写角色 model；缺失或非法一律报错，不回退。
+resolve_model_bindings() {
+    rmb_host=$host_section
+    rmb_file=$model_bindings_file
+    rmb_required=
+    rmb_role=1
+    while [ "$rmb_role" -le "$P_ROLES" ]; do
+        if [ "$(pget "P_R${rmb_role}_HOST")" = "$rmb_host" ]; then
+            get_binding_effective_model "$rmb_role" "$rmb_host"
+            case "$RMB_EFFECTIVE" in
+                local:*)
+                    rmb_key=${RMB_EFFECTIVE#local:}
+                    case "$rmb_key" in
+                        ''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
+                            die "Invalid local model reference in $preset_file: $RMB_EFFECTIVE (expected local:<key>)" ;;
+                    esac
+                    case " $rmb_required " in
+                        *" $rmb_key "*) ;;
+                        *) rmb_required="${rmb_required:+$rmb_required }$rmb_key" ;;
+                    esac
+                    ;;
+            esac
+        fi
+        rmb_role=$((rmb_role+1))
+    done
+    [ -n "$rmb_required" ] || return 0
+    rmb_key_list=
+    for rmb_key in $rmb_required; do
+        rmb_key_list="${rmb_key_list:+$rmb_key_list, }$rmb_key"
+    done
+    if [ -z "$rmb_file" ]; then
+        die "Cannot resolve model bindings file: HOME is not set (required keys in [$rmb_host]: $rmb_key_list)"
+    fi
+    if [ ! -f "$rmb_file" ]; then
+        die "Model bindings file not found: $rmb_file (required keys in [$rmb_host]: $rmb_key_list)"
+    fi
+    read_model_bindings "$rmb_file" "$rmb_host"
+    rmb_missing=
+    for rmb_key in $rmb_required; do
+        if ! mb_find_binding "$rmb_key"; then
+            rmb_missing="${rmb_missing:+$rmb_missing, }$rmb_key"
+        fi
+    done
+    if [ -n "$rmb_missing" ]; then
+        die "Missing model binding keys in $rmb_file [$rmb_host]: $rmb_missing"
+    fi
+    rmb_role=1
+    while [ "$rmb_role" -le "$P_ROLES" ]; do
+        if [ "$(pget "P_R${rmb_role}_HOST")" = "$rmb_host" ]; then
+            get_binding_effective_model "$rmb_role" "$rmb_host"
+            case "$RMB_EFFECTIVE" in
+                local:*)
+                    rmb_key=${RMB_EFFECTIVE#local:}
+                    if ! mb_find_binding "$rmb_key"; then
+                        die "Missing model binding key in $rmb_file [$rmb_host]: $rmb_key"
+                    fi
+                    validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$rmb_file:$MB_FOUND_LINE ($rmb_host/$rmb_key)"
+                    pset "P_R${rmb_role}_model" "$MB_FOUND_VALUE"
+                    pset "P_R${rmb_role}_SET_model" 1
+                    ;;
+            esac
+        fi
+        rmb_role=$((rmb_role+1))
+    done
 }
 
 # YAML/双引号安全转义：\ → \\、" → \"；结尾哨兵 X 由调用方剥掉，防止命令替换吞掉结尾换行。
@@ -629,20 +895,13 @@ render_preset() {
         if [ -z "$(trim_ws "$r_model")" ]; then
             die "Role [$host_section]/$r_id has no model (neither role model nor [$host_section] model)"
         fi
-        case "$role_kind" in
-            md)
-                r_effort_key=thoughtLevel
-                r_foreign_key=model_reasoning_effort
-                ;;
-            mdopencode)
-                r_effort_key=reasoningEffort
-                r_foreign_key=thoughtLevel
-                ;;
-            *)
-                r_effort_key=model_reasoning_effort
-                r_foreign_key=thoughtLevel
-                ;;
-        esac
+        if [ "$role_kind" = md ]; then
+            r_effort_key=thoughtLevel
+            r_foreign_key=model_reasoning_effort
+        else
+            r_effort_key=model_reasoning_effort
+            r_foreign_key=thoughtLevel
+        fi
         if [ "$(pget "P_R${rridx}_SET_${r_effort_key}")" = 1 ]; then
             if [ "$(pget "P_R${rridx}_SET_effort")" = 1 ]; then
                 die "Role [$host_section]/$r_id must not set both effort and $r_effort_key"
@@ -709,45 +968,7 @@ render_preset() {
             }
         ' "$render_dir/body.pre.$rridx" > "$render_dir/body.$rridx"
 
-        r_desc_q=$(escape_quoted_apply "$r_desc"); r_desc_q=${r_desc_q%X}
-        r_model_q=$(escape_quoted_apply "$r_model"); r_model_q=${r_model_q%X}
-        if [ "$role_kind" = mdopencode ]; then
-            if [ "$(pget "P_R${rridx}_SET_sandbox_mode")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: sandbox_mode is not consumed by opencode" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_model_reasoning_effort")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: model_reasoning_effort is not consumed by opencode" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_color")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: color is not consumed by opencode" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: tools is not consumed by opencode" >> "$render_dir/ignored.txt"
-            fi
-            # opencode：mode 固定 subagent；只读角色用 permission.edit: deny 表达读边界。
-            {
-                printf '%s\n' '---'
-                printf 'name: %s\n' "$r_name"
-                printf 'description: "%s"\n' "$r_desc_q"
-                printf '%s\n' 'mode: subagent'
-                if printf '%s' "$r_model" | LC_ALL=C grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]*$'; then
-                    printf 'model: %s\n' "$r_model"
-                else
-                    printf 'model: "%s"\n' "$r_model_q"
-                fi
-                printf '%s\n' 'options:'
-                printf '  reasoningEffort: %s\n' "$r_effort"
-                if [ "$r_readonly" = true ]; then
-                    printf '%s\n' 'permission:'
-                    printf '%s\n' '  edit: deny'
-                fi
-                printf '%s\n' '---'
-                printf '%s\n' ''
-                cat "$render_dir/body.$rridx"
-                printf '\n'
-            } > "$rd_files/$r_name.md"
-            printf '%s\n' "$r_name.md" >> "$render_dir/names.txt"
-        elif [ "$role_kind" = md ]; then
+        if [ "$role_kind" = md ]; then
             if [ "$(pget "P_R${rridx}_SET_sandbox_mode")" = 1 ]; then
                 printf '%s\n' "[$host_section]/${r_id}: sandbox_mode is not consumed by ZCode" >> "$render_dir/ignored.txt"
             fi
@@ -763,6 +984,8 @@ render_preset() {
             else
                 r_color=cyan
             fi
+            r_desc_q=$(escape_quoted_apply "$r_desc"); r_desc_q=${r_desc_q%X}
+            r_model_q=$(escape_quoted_apply "$r_model"); r_model_q=${r_model_q%X}
             {
                 printf '%s\n' '---'
                 printf 'name: %s\n' "$r_name"
@@ -848,17 +1071,11 @@ assert_agent_file() {
     af_path=$1
     af_name=${af_path##*/}
     af_stem=${af_name%.md}
-    case "$role_kind" in
-        mdopencode) af_required='name description mode model'; af_required_count=4; af_extra=1 ;;
-        *) af_required='name description model thoughtLevel'; af_required_count=4; af_extra=0 ;;
-    esac
-    awk -v stem="$af_stem" -v fname="$af_name" -v required_list="$af_required" -v required_count="$af_required_count" -v extra="$af_extra" '
+    awk -v stem="$af_stem" -v fname="$af_name" '
         { sub(/\r$/, "") }
         NR == 1 { if ($0 != "---") { err = 1; exit 1 } in_fm = 1; next }
         in_fm && $0 == "---" { terminated = 1; exit 0 }
-        in_fm && extra == 1 && /^options:[[:space:]]*$/ { options_seen = 1; next }
-        in_fm && extra == 1 && /^[[:space:]]+reasoningEffort:[[:space:]]*/ { effort_seen = 1; next }
-        in_fm && /^(name|description|model|thoughtLevel|mode)[[:space:]]*:/ {
+        in_fm && /^(name|description|model|thoughtLevel)[[:space:]]*:/ {
             key = $0
             sub(/[[:space:]]*:.*$/, "", key)
             seen[key]++
@@ -874,13 +1091,9 @@ assert_agent_file() {
             if (err) { printf "Agent frontmatter missing: %s\n", fname > "/dev/stderr"; exit 1 }
             if (!terminated) { printf "Agent frontmatter unterminated: %s\n", fname > "/dev/stderr"; exit 1 }
             bad = 0
-            split(required_list, required, " ")
-            for (i = 1; i <= required_count; i++) {
+            split("name description model thoughtLevel", required, " ")
+            for (i = 1; i <= 4; i++) {
                 if (seen[required[i]] != 1) { printf "Agent field missing or repeated: %s/%s\n", fname, required[i] > "/dev/stderr"; bad = 1 }
-            }
-            if (extra == 1) {
-                if (!options_seen) { printf "Agent options block missing: %s\n", fname > "/dev/stderr"; bad = 1 }
-                if (!effort_seen) { printf "Agent options.reasoningEffort missing: %s\n", fname > "/dev/stderr"; bad = 1 }
             }
             if (fm_name != stem) { printf "Agent name mismatch: %s/%s\n", fname, fm_name > "/dev/stderr"; bad = 1 }
             exit bad ? 1 : 0
@@ -966,7 +1179,9 @@ legacy_dir_matches_render() {
 }
 
 # 先校验目标 home，再开始任何渲染或写入；拒绝路径时不得先创建目录。
-: "$HOME"
+if [ -z "${HOME:-}" ]; then
+    die "HOME is not set"
+fi
 raw_home=$HOME/$default_home
 if printenv "$home_env" >/dev/null 2>&1; then raw_home=$(printenv "$home_env"); fi
 case "$raw_home" in
@@ -993,26 +1208,54 @@ if [ "$role_kind" = none ]; then
 else
     # ---- 预设选择：位置参数优先；未指定且为非交互 stdin 时报错；否则进入菜单 ----
 
-    preset_input=${2:-}
+    preset_search_root=$presets_root
+    if [ "$external_presets" = 1 ]; then
+        if [ -z "$external_presets_root" ]; then
+            die 'HOME is not set; cannot resolve external preset directory'
+        fi
+        preset_search_root=$external_presets_root
+        if [ "$external_presets_prepared" = 0 ]; then
+            if [ ! -d "$preset_search_root" ]; then
+                mkdir -p "$preset_search_root" || die "Could not create external preset directory: $preset_search_root"
+            fi
+            printf 'External preset directory: %s\n' "$preset_search_root"
+        fi
+    fi
+
+    preset_selected_dir=
     if [ -z "$preset_input" ]; then
         if [ ! -t 0 ]; then
-            die "No preset specified. Usage: sh install.sh $client <$default_preset|name|path>"
+            if [ "$external_presets" = 1 ]; then
+                die "No preset specified. Usage: sh install.sh $client --external <name>"
+            fi
+            die "No preset specified. Usage: sh install.sh $client <$default_preset|name|path> [--external]"
         fi
         set --
-        for preset_entry_path in "$presets_root"/*/; do
+        for preset_entry_path in "$preset_search_root"/*/; do
             if [ -d "$preset_entry_path" ] && [ -f "${preset_entry_path}preset.toml" ]; then
-                set -- "$@" "$preset_entry_path"
+                if (PRESET_QUIET=1; export PRESET_QUIET; read_preset "${preset_entry_path}preset.toml"; [ "$(pget "P_HOST_${host_section}_SET")" = 1 ]); then
+                    set -- "$@" "$preset_entry_path"
+                fi
             fi
         done
         if [ "$#" -eq 0 ]; then
-            die "No presets found under: $presets_root"
+            if [ "$external_presets" = 1 ]; then
+                printf 'No external presets support %s in: %s\n' "$client_label" "$preset_search_root"
+                printf 'Copy a built-in preset as a template, for example:\n'
+                printf "  cp -R '%s/%s' '%s/%s-local'\n" "$presets_root" "$default_preset" "$preset_search_root" "$default_preset"
+                printf "Then edit '%s/%s-local/preset.toml' and rerun with: sh install.sh %s --external %s-local\n" \
+                    "$preset_search_root" "$default_preset" "$client" "$default_preset"
+                printf 'Use [%s] in the preset host section for %s.\n' "$host_section" "$client_label"
+                exit 1
+            fi
+            die "No presets support $client_label under: $presets_root"
         fi
-        printf '%s\n' 'Select the role preset to install:'
+        printf 'Select the %s role preset to install:\n' "$client_label"
         preset_index=1
         for preset_entry_path in "$@"; do
             preset_entry=$(basename -- "$preset_entry_path")
             preset_mark=
-            if [ "$preset_entry" = "$default_preset" ]; then preset_mark=' [default]'; fi
+            if [ "$external_presets" = 0 ] && [ "$preset_entry" = "$default_preset" ]; then preset_mark=' [default]'; fi
             preset_desc=$(PRESET_QUIET=1; export PRESET_QUIET; read_preset "${preset_entry_path}preset.toml"; printf '%s' "$P_DESC") || preset_desc='<unreadable preset>'
             printf '  %s) %s%s - %s\n' "$preset_index" "$preset_entry" "$preset_mark" "$preset_desc"
             preset_index=$((preset_index+1))
@@ -1022,23 +1265,38 @@ else
         case "$preset_choice" in
             [qQ]) exit 0 ;;
         esac
+        preset_input=$preset_choice
+        preset_number=
         case "$preset_choice" in
-            ''|*[!0-9]*) preset_input=$preset_choice ;;
+            ''|*[!0-9]*) ;;
             *)
-                if [ "$preset_choice" -ge 1 ] && [ "$preset_choice" -le "$#" ]; then
-                    eval "preset_input=\$(basename -- \"\${$preset_choice}\")"
-                else
-                    preset_input=$preset_choice
-                fi
+                preset_number=$preset_choice
+                while [ "${preset_number#0}" != "$preset_number" ]; do preset_number=${preset_number#0}; done
                 ;;
         esac
+        preset_index=1
+        preset_name_dir=
+        for preset_entry_path in "$@"; do
+            preset_entry=$(basename -- "$preset_entry_path")
+            if [ "$preset_entry" = "$preset_choice" ]; then preset_name_dir=$preset_entry_path; fi
+            if [ "$preset_index" = "$preset_number" ]; then
+                preset_selected_dir=$preset_entry_path
+                preset_input=$preset_entry
+            fi
+            preset_index=$((preset_index+1))
+        done
+        if [ -z "$preset_selected_dir" ]; then preset_selected_dir=$preset_name_dir; fi
     fi
 
     # ---- 预设解析、manifest 校验与渲染（先于路径安全检查与 stage 装配）----
 
     preset_display_name=$preset_input
-    if [ -d "$preset_input" ]; then
+    if [ -n "$preset_selected_dir" ]; then
+        preset_dir=${preset_selected_dir%/}
+    elif [ -d "$preset_input" ]; then
         preset_dir=$(CDPATH= cd -- "$preset_input" && pwd -P) || die "Could not resolve preset directory: $preset_input"
+    elif [ "$external_presets" = 1 ]; then
+        preset_dir=$external_presets_root/$preset_input
     else
         preset_dir=$presets_root/$preset_input
     fi
@@ -1051,7 +1309,6 @@ else
         *) is_managed_preset=0 ;;
     esac
 
-
     render_dir=$(mktemp -d "${TMPDIR:-/tmp}/install-preset-render.XXXXXX") || die 'Could not create preset render directory.'
     trap 'rm -rf -- "$render_dir"' EXIT HUP INT TERM
     if [ "$is_managed_preset" = 1 ]; then
@@ -1061,14 +1318,15 @@ else
     if [ "$(pget "P_HOST_${host_section}_SET")" != 1 ]; then
         die "Preset '$preset_display_name' has no [$host_section] section and cannot be installed for $client_label"
     fi
+    resolve_model_bindings
     render_preset
     role_count=$ROLE_COUNT_OUT
+
 fi
 
 required_sources="$presets_root $source_docs $source_system_docs $source_instructions $shared_skills"
 [ -n "$skill_assets_dir" ] && required_sources="$required_sources $skill_assets_dir"
 [ "$has_config" -eq 1 ] && required_sources="$required_sources $source_config $source_model_provider_settings"
-[ "$config_mode" = opencode-json ] && required_sources="$required_sources $source_config"
 for source_path in $required_sources; do
     [ -e "$source_path" ] || die "Missing source: $source_path"
 done
@@ -1295,31 +1553,6 @@ merge_managed_config() {
     ' "$source_config" "$source_model_provider_settings" "$config_input" > "$config_output" || die "Could not merge Codex TOML configuration."
 }
 
-# dsh 只探测模型档与 reasoningEfforts 声明，不写入 settings.yaml 或 profile patch。
-dsh_probe_model_tiers() {
-    printf '%s\n' 'Checking model tier declarations ...'
-    pmt_hit=0
-    for pmt_file in "$client_home/settings.yaml" "$client_home"/profiles/*/cordis.patch.yml; do
-        [ -f "$pmt_file" ] || continue
-        pmt_model=$(grep -c 'deepseek-v4\.1-flash' "$pmt_file" 2>/dev/null || true)
-        pmt_effort=$(grep -c 'reasoningEfforts' "$pmt_file" 2>/dev/null || true)
-        if [ "${pmt_model:-0}" != 0 ] && [ "${pmt_effort:-0}" != 0 ]; then
-            pmt_provider=$(grep -c 'duocai-deepseek' "$pmt_file" 2>/dev/null || true)
-            if [ "${pmt_provider:-0}" != 0 ]; then
-                pmt_note='provider duocai-deepseek'
-            else
-                pmt_note='no duocai-deepseek provider declared'
-            fi
-            printf 'Found deepseek-v4.1-flash with reasoningEfforts in %s (%s).\n' "$pmt_file" "$pmt_note"
-            pmt_hit=1
-        fi
-    done
-    if [ "$pmt_hit" -eq 0 ]; then
-        printf '%s\n' 'Note: no settings.yaml or profiles/<profile>/cordis.patch.yml declares deepseek-v4.1-flash together with reasoningEfforts.'
-        printf '%s\n' 'orchestrate-model-workflow role tiers need that model id with reasoningEfforts (low/high/max).'
-    fi
-}
-
 for target_spec in \
     "$client_home/AGENTS.md file" \
     "$client_home/docs directory"; do
@@ -1328,7 +1561,7 @@ for target_spec in \
     assert_target "$target_path" "$target_kind" || die "Unsafe install target: $target_path"
 done
 if [ "$roles_install" = directory ]; then
-    assert_target "$client_home/$roles_dir_name/ai-vibecode-superpower" directory || die "Unsafe install target: $client_home/$roles_dir_name/ai-vibecode-superpower"
+    assert_target "$client_home/agents/ai-vibecode-superpower" directory || die "Unsafe install target: $client_home/agents/ai-vibecode-superpower"
 elif [ "$roles_install" = flat ]; then
     while IFS= read -r agent_name || [ -n "$agent_name" ]; do
         [ -n "$agent_name" ] || continue
@@ -1367,14 +1600,11 @@ fi
 if [ "$has_config" -eq 1 ]; then
     assert_target "$client_home/config.toml" file || die "Unsafe install target: $client_home/config.toml"
 fi
-if [ "$config_mode" = opencode-json ] && ! path_exists "$client_home/opencode.json"; then
-    assert_target "$client_home/opencode.json" file || die "Unsafe install target: $client_home/opencode.json"
-fi
 for skill_spec in $skill_specs; do
     assert_target "$client_home/skills/${skill_spec%%:*}" directory || die "Unsafe install target: $client_home/skills/${skill_spec%%:*}"
 done
 containers="$client_home/skills $client_home/backups"
-if [ "$roles_install" != none ]; then containers="$containers $client_home/$roles_dir_name"; fi
+[ "$roles_install" != none ] && containers="$containers $client_home/$roles_dir_name"
 for container_path in $containers; do
     assert_directory_container "$container_path" || die "Unsafe managed container: $container_path"
 done
@@ -1442,11 +1672,33 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
+# dsh 只探测模型档与 reasoningEfforts 声明，不写入 settings.yaml 或 profile patch。
+dsh_probe_model_tiers() {
+    printf '%s\n' 'Checking model tier declarations ...'
+    pmt_hit=0
+    for pmt_file in "$client_home/settings.yaml" "$client_home"/profiles/*/cordis.patch.yml; do
+        [ -f "$pmt_file" ] || continue
+        pmt_model=$(grep -c 'deepseek-v4\.1-flash' "$pmt_file" 2>/dev/null || true)
+        pmt_effort=$(grep -c 'reasoningEfforts' "$pmt_file" 2>/dev/null || true)
+        if [ "${pmt_model:-0}" != 0 ] && [ "${pmt_effort:-0}" != 0 ]; then
+            pmt_provider=$(grep -c 'duocai-deepseek' "$pmt_file" 2>/dev/null || true)
+            if [ "${pmt_provider:-0}" != 0 ]; then
+                pmt_note='provider duocai-deepseek'
+            else
+                pmt_note='no duocai-deepseek provider declared'
+            fi
+            printf 'Found deepseek-v4.1-flash with reasoningEfforts in %s (%s).\n' "$pmt_file" "$pmt_note"
+            pmt_hit=1
+        fi
+    done
+    if [ "$pmt_hit" -eq 0 ]; then
+        printf '%s\n' 'Note: no settings.yaml or profiles/<profile>/cordis.patch.yml declares deepseek-v4.1-flash together with reasoningEfforts.'
+        printf '%s\n' 'orchestrate-model-workflow role tiers need that model id with reasoningEfforts (low/high/max).'
+    fi
+}
+
 mkdir -p -- "$stage_dir/state/backed-up" "$stage_dir/state/install-started" "$stage_dir/skills"
-case "$roles_install" in
-    directory) mkdir -p -- "$stage_dir/agents/ai-vibecode-superpower" ;;
-    flat) mkdir -p -- "$stage_dir/$roles_dir_name" ;;
-esac
+[ "$roles_install" != none ] && mkdir -p -- "$stage_dir/$roles_dir_name"
 cp "$source_instructions" "$stage_dir/AGENTS.md"
 cp -R "$source_docs" "$stage_dir/docs"
 cp -R "$source_system_docs" "$stage_dir/docs/system"
@@ -1457,6 +1709,7 @@ if [ "$roles_install" = flat ]; then
     done < "$render_dir/names.txt"
     LC_ALL=C sort "$render_dir/names.txt" > "$stage_dir/$roles_dir_name/.ai-vibecode-superpower.managed"
 elif [ "$roles_install" = directory ]; then
+    mkdir -p -- "$stage_dir/agents/ai-vibecode-superpower"
     while IFS= read -r rendered_name || [ -n "$rendered_name" ]; do
         [ -n "$rendered_name" ] || continue
         cp -- "$render_dir/files/$rendered_name" "$stage_dir/agents/ai-vibecode-superpower/$rendered_name"
@@ -1500,11 +1753,6 @@ if [ -f "$skill_doc" ]; then
         mv -- "$skill_doc.rendered" "$skill_doc"
     fi
 fi
-staged_opencode_json=
-if [ "$config_mode" = opencode-json ] && ! path_exists "$client_home/opencode.json"; then
-    cp "$source_config" "$stage_dir/opencode.json"
-    staged_opencode_json=$stage_dir/opencode.json
-fi
 if [ "$has_config" -eq 1 ]; then
     config_input=$source_config
     if path_exists "$client_home/config.toml"; then cp "$client_home/config.toml" "$stage_dir/existing-config.toml"; config_input=$stage_dir/existing-config.toml; fi
@@ -1543,9 +1791,6 @@ done
 manifest=$stage_dir/targets.tsv
 printf 'AGENTS.md\t%s\t%s\tfile\treplace\n' "$client_home/AGENTS.md" "$stage_dir/AGENTS.md" > "$manifest"
 [ "$has_config" -eq 1 ] && printf 'config.toml\t%s\t%s\tfile\treplace\n' "$client_home/config.toml" "$stage_dir/config.toml" >> "$manifest"
-if [ -n "$staged_opencode_json" ]; then
-    printf 'opencode.json\t%s\t%s\tfile\treplace\n' "$client_home/opencode.json" "$stage_dir/opencode.json" >> "$manifest"
-fi
 printf 'docs\t%s\t%s\tdirectory\treplace\n' "$client_home/docs" "$stage_dir/docs" >> "$manifest"
 if [ "$roles_install" = flat ]; then
     while IFS= read -r agent_name || [ -n "$agent_name" ]; do
@@ -1617,21 +1862,13 @@ fi
 completed=1
 printf '%s\n' "$client_label configuration installed in: $client_home"
 if [ "$roles_install" = none ]; then
-    printf '%s\n' 'Standalone skills installed.'
+    printf '%s\n' 'Standalone skills installed.' 'Restart '"$client_label"' to load the new configuration and skills.'
 else
-    printf '%s\n' "Preset '$preset_display_name' rendered $role_count roles." 'Standalone skills and managed agent roles installed.'
+    printf '%s\n' "Preset '$preset_display_name' rendered $role_count roles." 'Standalone skills and managed agent roles installed.' "Restart $client_label to load the new configuration and skills."
 fi
-printf '%s\n' "Restart $client_label to load the new configuration and skills."
-case "$client" in
-    zcode) printf '%s\n' 'Unmanaged ZCode state (cli/, v2/, plugins, other skills and agents) was not modified.' ;;
-    opencode)
-        if [ -z "$staged_opencode_json" ]; then
-            printf '%s\n' 'opencode.json exists; the installer did not overwrite it. Confirm its model matches the preset, e.g.:'
-            printf '%s\n' '  "model": "<provider>/deepseek-v4.1-flash"'
-        fi
-        printf '%s\n' 'Unmanaged opencode state (unrelated agents/skills) was not modified.' ;;
-    dsh)
-        printf '%s\n' 'Unmanaged DSH state (settings.yaml, profiles, cli/, plugins and other skills) was not modified.'
-        dsh_probe_model_tiers ;;
-esac
+if [ "$client" = zcode ]; then printf '%s\n' 'Unmanaged ZCode state (cli/, v2/, plugins, other skills and agents) was not modified.'; fi
+if [ "$client" = dsh ]; then
+    printf '%s\n' 'Unmanaged DSH state (settings.yaml, profiles, cli/, plugins and other skills) was not modified.'
+    dsh_probe_model_tiers
+fi
 if [ -n "$backup_dir" ]; then printf '%s\n' "Backup directory: $backup_dir"; fi

@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$Client, [string]$Preset, [switch]$UpdateRoleManifest)
+param([string]$Client, [string]$Preset, [switch]$External, [switch]$UpdateRoleManifest)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -109,7 +109,7 @@ function Read-Preset([string]$PresetFile) {
                 $preset.sections[$hostName].roles.Add(@{})
                 $section = @{ Host = $hostName; RoleIndex = $preset.sections[$hostName].roles.Count - 1 }
             } else {
-                if ($table.Value -notin @('zcode', 'codex', 'opencode')) { throw "Unsupported preset table: $trimmed" }
+                if ($table.Value -notin @('zcode', 'codex')) { throw "Unsupported preset table: $trimmed" }
                 if (-not $preset.sections.Contains($table.Value)) { $preset.sections[$table.Value] = @{ roles = [Collections.Generic.List[hashtable]]::new() } }
                 $section = @{ Host = $table.Value; RoleIndex = $null }
             }
@@ -135,6 +135,91 @@ function Read-Preset([string]$PresetFile) {
     if ($null -eq $preset.description) { throw "Preset description missing: $PresetFile" }
     if ($preset.sections.Count -eq 0) { throw "Preset has no host section: $PresetFile" }
     return $preset
+}
+
+function Assert-ModelBindingValue([string]$HostSection, [string]$Value, [string]$Context) {
+    if ($Value.StartsWith('local:')) { throw "Invalid model binding in ${Context}: value must not start with local:" }
+    if ($Value.Length -eq 0) { throw "Invalid model binding in ${Context}: value must not be empty" }
+    if ($Value -match '[\x00-\x1F\x7F-\x9F]') { throw "Invalid model binding in ${Context}: value must not contain control characters" }
+    if ($HostSection -ceq 'zcode') {
+        if ($Value -match '\s') { throw "Invalid model binding in ${Context}: value must not contain whitespace" }
+        $slash = $Value.IndexOf('/')
+        if ($slash -lt 0) { throw "Invalid model binding in ${Context}: value must be providerId/modelId" }
+        if ($slash -eq 0 -or $slash -eq ($Value.Length - 1)) { throw "Invalid model binding in ${Context}: providerId and modelId must be non-empty" }
+    }
+}
+
+function Read-ModelBindings([string]$Path, [string]$HostSection) {
+    # 顶层 key -> 绑定值记录；Value 为解析后的字符串，Line 供 resolve 报错定位。
+    $bindings = [hashtable]::new([StringComparer]::Ordinal)
+    $seen = @{ zcode = [hashtable]::new([StringComparer]::Ordinal); codex = [hashtable]::new([StringComparer]::Ordinal) }
+    $seenTables = [hashtable]::new([StringComparer]::Ordinal)
+    $section = $null
+    $lineNumber = 0
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+        $lineNumber += 1
+        if ($lineNumber -eq 1) { $line = $line.TrimStart([char[]]@([char]0xFEFF)) }
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+        if ($trimmed.StartsWith('[')) {
+            if ($trimmed -cne '[zcode]' -and $trimmed -cne '[codex]') { throw "Unsupported model binding table in ${Path}:${lineNumber}: $trimmed" }
+            if ($seenTables.ContainsKey($trimmed)) { throw "Repeated model binding table in ${Path}:${lineNumber}: $trimmed" }
+            $seenTables[$trimmed] = $true
+            $section = $trimmed.Substring(1, $trimmed.Length - 2)
+            continue
+        }
+        if ($null -eq $section) { throw "Unsupported model binding line in ${Path}:${lineNumber}: $trimmed (expected [zcode] or [codex] section first)" }
+        $separator = $trimmed.IndexOf('=')
+        if ($separator -lt 1) { throw "Unsupported model binding line in ${Path}:${lineNumber}: $trimmed" }
+        $key = $trimmed.Substring(0, $separator).Trim()
+        if ($key -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { throw "Unsupported model binding key in ${Path}:${lineNumber}: $key" }
+        if ($seen[$section].ContainsKey($key)) { throw "Repeated model binding key in ${Path}:${lineNumber}: $($section)/$key" }
+        $seen[$section][$key] = $true
+        $rawValue = $trimmed.Substring($separator + 1).Trim()
+        if ($rawValue.Length -lt 2 -or -not $rawValue.StartsWith('"') -or -not $rawValue.EndsWith('"')) {
+            throw "Model binding value must be a double-quoted string in ${Path}:${lineNumber}: $($section)/$key"
+        }
+        $value = [string](ConvertFrom-PresetScalar $rawValue "${Path}:${lineNumber} ($($section)/$key)")
+        if ($section -ceq $HostSection) { $bindings[$key] = @{ Value = $value; Line = $lineNumber } }
+    }
+    return $bindings
+}
+
+function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string]$BindingsFile) {
+    $hostTable = $Preset.sections[$HostSection]
+    $required = [Collections.Generic.List[string]]::new()
+    foreach ($role in $hostTable.roles) {
+        $effective = $null
+        if ($role.Contains('model')) { $effective = [string]$role.model }
+        elseif ($hostTable.Contains('model')) { $effective = [string]$hostTable.model }
+        if ($null -ne $effective -and $effective.StartsWith('local:')) {
+            $key = $effective.Substring(6)
+            if ($key -cnotmatch '\A[A-Za-z][A-Za-z0-9_-]*\z') { throw "Invalid local model reference in [$HostSection]: $effective (expected local:<key>)" }
+            if (-not $required.Contains($key)) { $required.Add($key) }
+        }
+    }
+    if ($required.Count -eq 0) { return }
+    $requiredDisplay = $required -join ', '
+    if ([string]::IsNullOrWhiteSpace($BindingsFile)) {
+        throw "Cannot resolve model bindings file: USERPROFILE is not set (required keys in [$HostSection]: $requiredDisplay)"
+    }
+    if (-not (Test-Path -LiteralPath $BindingsFile -PathType Leaf)) {
+        throw "Model bindings file not found: $BindingsFile (required keys in [$HostSection]: $requiredDisplay)"
+    }
+    $bindings = Read-ModelBindings $BindingsFile $HostSection
+    $missing = @($required | Where-Object { -not $bindings.ContainsKey($_) })
+    if ($missing.Count -gt 0) { throw "Missing model binding keys in ${BindingsFile} [$HostSection]: $($missing -join ', ')" }
+    foreach ($role in $hostTable.roles) {
+        $effective = $null
+        if ($role.Contains('model')) { $effective = [string]$role.model }
+        elseif ($hostTable.Contains('model')) { $effective = [string]$hostTable.model }
+        if ($null -ne $effective -and $effective.StartsWith('local:')) {
+            $key = $effective.Substring(6)
+            $binding = $bindings[$key]
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$key)"
+            $role['model'] = [string]$binding.Value
+        }
+    }
 }
 
 function ConvertTo-SafeQuoted([string]$Value) {
@@ -194,9 +279,8 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
         if ($role.Contains('model')) { $model = [string]$role.model }
         elseif ($hostTable.Contains('model')) { $model = [string]$hostTable.model }
         if ([string]::IsNullOrWhiteSpace($model)) { throw "Role [$Section]/$id has no model (neither role model nor [$Section] model)" }
-        if ($Kind -eq 'md') { $effortKey = 'thoughtLevel'; $foreignEffortKey = 'model_reasoning_effort' }
-        elseif ($Kind -eq 'mdopencode') { $effortKey = 'reasoningEffort'; $foreignEffortKey = 'thoughtLevel' }
-        else { $effortKey = 'model_reasoning_effort'; $foreignEffortKey = 'thoughtLevel' }
+        $effortKey = if ($Kind -eq 'md') { 'thoughtLevel' } else { 'model_reasoning_effort' }
+        $foreignEffortKey = if ($Kind -eq 'md') { 'model_reasoning_effort' } else { 'thoughtLevel' }
         $effort = $null
         if ($role.Contains($effortKey)) {
             if ($role.Contains('effort')) { throw "Role [$Section]/$id must not set both effort and $effortKey" }
@@ -218,26 +302,7 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
             if (-not $nameById.ContainsKey($ref)) { throw "Role [$Section]/$id references unknown role id: $ref" }
             $nameById[$ref]
         })
-        if ($Kind -eq 'mdopencode') {
-            if ($role.Contains('sandbox_mode')) { $ignored.Add("[$Section]/${id}: sandbox_mode is not consumed by opencode") }
-            if ($role.Contains('model_reasoning_effort')) { $ignored.Add("[$Section]/${id}: model_reasoning_effort is not consumed by opencode") }
-            if ($role.Contains('color')) { $ignored.Add("[$Section]/${id}: color is not consumed by opencode") }
-            if ($role.Contains('tools')) { $ignored.Add("[$Section]/${id}: tools is not consumed by opencode") }
-            $lines = [Collections.Generic.List[string]]::new()
-            $lines.Add('---')
-            $lines.Add("name: $name")
-            $lines.Add('description: "' + (ConvertTo-SafeQuoted $description) + '"')
-            $lines.Add('mode: subagent')
-            if ($model -match '^[A-Za-z0-9][A-Za-z0-9._/-]*$') { $lines.Add("model: $model") }
-            else { $lines.Add('model: "' + (ConvertTo-SafeQuoted $model) + '"') }
-            $lines.Add('options:')
-            $lines.Add("  reasoningEffort: $effort")
-            if ($readonly) { $lines.Add('permission:'); $lines.Add('  edit: deny') }
-            $lines.Add('---')
-            $lines.Add('')
-            $lines.Add($body.TrimEnd())
-            $files[$name + '.md'] = ($lines -join "`n") + "`n"
-        } elseif ($Kind -eq 'md') {
+        if ($Kind -eq 'md') {
             if ($role.Contains('sandbox_mode')) { $ignored.Add("[$Section]/${id}: sandbox_mode is not consumed by ZCode") }
             if ($role.Contains('model_reasoning_effort')) { $ignored.Add("[$Section]/${id}: model_reasoning_effort is not consumed by ZCode") }
             $color = if ($role.Contains('color')) { [string]$role.color } elseif (-not $readonly) { 'green' } elseif ($effort -eq 'max') { 'orange' } else { 'cyan' }
@@ -274,7 +339,7 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
     return @{ Files = $files; Ignored = $ignored; Count = $roles.Count }
 }
 
-function Assert-AgentFile([string]$Path, [string]$Kind = 'md') {
+function Assert-AgentFile([string]$Path) {
     $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     $lines = $text -split "`r?`n"
     $fileName = [IO.Path]::GetFileName($Path)
@@ -283,30 +348,25 @@ function Assert-AgentFile([string]$Path, [string]$Kind = 'md') {
     for ($i = 1; $i -lt $lines.Count; $i++) { if ($lines[$i] -eq '---') { $end = $i; break } }
     if ($end -lt 1) { throw "Agent frontmatter unterminated: $fileName" }
     $frontmatter = $lines[1..($end - 1)] -join "`n"
-    $requiredKeys = if ($Kind -eq 'mdopencode') { @('name', 'description', 'mode', 'model') } else { @('name', 'description', 'model', 'thoughtLevel') }
     $name = $null
-    foreach ($key in $requiredKeys) {
+    foreach ($key in 'name', 'description', 'model', 'thoughtLevel') {
         if ($frontmatter -notmatch "(?m)^$key\s*:") { throw "Agent field missing: $fileName/$key" }
         if ($key -eq 'name' -and $frontmatter -match '(?m)^name\s*:\s*"?([^\r\n"]+?)"?\s*$') { $name = $Matches[1].Trim() }
-    }
-    if ($Kind -eq 'mdopencode') {
-        if ($frontmatter -notmatch '(?m)^options\s*:$') { throw "Agent options block missing: $fileName" }
-        if ($frontmatter -notmatch '(?m)^\s+reasoningEffort\s*:') { throw "Agent options.reasoningEffort missing: $fileName" }
     }
     if ($name -ne [IO.Path]::GetFileNameWithoutExtension($Path)) { throw "Agent name mismatch: $fileName/$name" }
 }
 
-function Assert-AgentStructure([string]$Directory, [int]$ExpectedCount, [string]$Kind = 'md') {
+function Assert-AgentStructure([string]$Directory, [int]$ExpectedCount) {
     $files = @(Get-ChildItem -LiteralPath $Directory -Filter '*.md' -File)
     if ($files.Count -ne $ExpectedCount) { throw "Expected $ExpectedCount managed agent files, found $($files.Count): $Directory" }
-    foreach ($file in $files) { Assert-AgentFile $file.FullName $Kind }
+    foreach ($file in $files) { Assert-AgentFile $file.FullName }
 }
 
-function Assert-AgentFiles([string]$Directory, [System.Collections.ICollection]$FileNames, [string]$Kind = 'md') {
+function Assert-AgentFiles([string]$Directory, [System.Collections.ICollection]$FileNames) {
     foreach ($fileName in $FileNames) {
         $path = Join-Path $Directory $fileName
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Managed agent file missing: $path" }
-        Assert-AgentFile $path $Kind
+        Assert-AgentFile $path
     }
 }
 
@@ -323,7 +383,7 @@ function Assert-TomlRoleStructure([string]$Directory, [int]$ExpectedCount) {
 }
 
 function Assert-RoleOutput([string]$Kind, [string]$Directory, [int]$ExpectedCount) {
-    if ($Kind -eq 'toml') { Assert-TomlRoleStructure $Directory $ExpectedCount } else { Assert-AgentStructure $Directory $ExpectedCount $Kind }
+    if ($Kind -eq 'toml') { Assert-TomlRoleStructure $Directory $ExpectedCount } else { Assert-AgentStructure $Directory $ExpectedCount }
 }
 
 function Read-SourceManifest([string]$ManifestPath) {
@@ -606,6 +666,8 @@ function Expand-Placeholders([string]$Directory, [string]$Token, [string]$Root) 
 
 $root = Split-Path -Parent $PSCommandPath
 $presetsRoot = Join-Path $root 'shared\roles\presets'
+$externalHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+$externalPresetsPrepared = $false
 $presetManifest = Join-Path $root 'shared\roles\presets.sha256'
 if ($UpdateRoleManifest) {
     if (-not (Test-Path -LiteralPath $presetsRoot -PathType Container)) { throw "Missing presets root: $presetsRoot" }
@@ -613,11 +675,15 @@ if ($UpdateRoleManifest) {
     Write-Host "Preset manifest updated: $presetManifest"
     return
 }
+if ([string]::IsNullOrWhiteSpace($externalHome)) { throw 'USERPROFILE is not set' }
+$externalPresetsRoot = Join-Path $externalHome '.ai-vibecode-superpower\presets'
+$modelBindingsFile = Join-Path $externalHome '.ai-vibecode-superpower\model-bindings.toml'
 
 $sourceSystemDocs = Join-Path $root 'shared\docs\system'
 $clientProfiles = [ordered]@{
     codex = @{
-        Label = 'Codex'; HomeEnv = 'CODEX_HOME'; DefaultHome = '.codex'; RoleKind = 'toml'; RolesInstall = 'directory'; RolesDir = 'agents'; HostSection = 'codex'; DefaultPreset = 'gpt'; Placeholder = 'CODEX_HOME'
+        Label = 'Codex'; HomeEnv = 'CODEX_HOME'; DefaultHome = '.codex'; RoleKind = 'toml'; HostSection = 'codex'; DefaultPreset = 'gpt'; Placeholder = 'CODEX_HOME'
+        RolesInstall = 'directory'; RolesDir = 'agents'; ConfigMode = 'toml'
         Instructions = Join-Path $root 'shared\global-instructions.md'
         Docs = Join-Path $root 'codex-global-config\docs'
         ConfigTemplate = Join-Path $root 'codex-global-config\config.toml'
@@ -634,7 +700,8 @@ $clientProfiles = [ordered]@{
         SkillAssets = Join-Path $root 'codex-global-config\skill-assets'
     }
     zcode = @{
-        Label = 'ZCode'; HomeEnv = 'ZCODE_HOME'; DefaultHome = '.zcode'; RoleKind = 'md'; RolesInstall = 'flat'; RolesDir = 'agents'; HostSection = 'zcode'; DefaultPreset = 'ds'; Placeholder = 'ZCODE_HOME'
+        Label = 'ZCode'; HomeEnv = 'ZCODE_HOME'; DefaultHome = '.zcode'; RoleKind = 'md'; HostSection = 'zcode'; DefaultPreset = 'glm'; Placeholder = 'ZCODE_HOME'
+        RolesInstall = 'flat'; RolesDir = 'agents'; ConfigMode = 'none'
         Instructions = Join-Path $root 'shared\global-instructions.md'
         Docs = Join-Path $root 'zcode-global-config\docs'
         Skills = @(
@@ -647,23 +714,9 @@ $clientProfiles = [ordered]@{
             @{ Name = 'security-audit'; Source = (Join-Path $root 'shared\skills\security-audit') }
         )
     }
-    opencode = @{
-        Label = 'opencode'; HomeEnv = 'OPENCODE_HOME'; DefaultHome = '.config\opencode'; RoleKind = 'mdopencode'; RolesInstall = 'flat'; RolesDir = 'agent'; HostSection = 'opencode'; DefaultPreset = 'ds'; Placeholder = 'OPENCODE_HOME'
-        Instructions = Join-Path $root 'shared\global-instructions.md'
-        Docs = Join-Path $root 'opencode-global-config\docs'
-        ConfigSource = Join-Path $root 'opencode-global-config\opencode.json'
-        Skills = @(
-            @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
-            @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
-            @{ Name = 'visual-aesthetics'; Source = (Join-Path $root 'shared\skills\visual-aesthetics') },
-            @{ Name = 'deep-dive-review'; Source = (Join-Path $root 'shared\skills\deep-dive-review') },
-            @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'shared\skills\orchestrate-model-workflow') },
-            @{ Name = 'test-strategy'; Source = (Join-Path $root 'shared\skills\test-strategy') },
-            @{ Name = 'security-audit'; Source = (Join-Path $root 'shared\skills\security-audit') }
-        )
-    }
     dsh = @{
-        Label = 'dsh'; HomeEnv = 'DSH_HOME'; DefaultHome = '.dsh'; RoleKind = 'none'; RolesInstall = 'none'; RolesDir = ''; HostSection = ''; DefaultPreset = ''; Placeholder = 'DSH_HOME'
+        Label = 'dsh'; HomeEnv = 'DSH_HOME'; DefaultHome = '.dsh'; RoleKind = 'none'; HostSection = ''; DefaultPreset = ''; Placeholder = 'DSH_HOME'
+        RolesInstall = 'none'; RolesDir = ''; ConfigMode = 'none'
         RoleRoute = 'dsh 不安装角色文件：按模型档 `low` / `high` / `max` 直接表达职责深度，provider 需声明 `deepseek-v4.1-flash` 与 `reasoningEfforts`。'
         Instructions = Join-Path $root 'shared\global-instructions.md'
         Docs = Join-Path $root 'dsh-global-config\docs'
@@ -679,8 +732,28 @@ $clientProfiles = [ordered]@{
     }
 }
 
+if ([string]::IsNullOrWhiteSpace($Preset) -and -not $External -and -not [Console]::IsInputRedirected) {
+    Write-Host 'Select the preset source:'
+    Write-Host "  1) Built-in ($presetsRoot) [default]"
+    Write-Host "  2) External ($externalPresetsRoot)"
+    $sourceChoice = Read-Host 'Enter number or name (b/e, q to quit)'
+    if ($sourceChoice -match '^[qQ]$') { return }
+    if ($sourceChoice -match '^(2|e|external)$') {
+        $External = $true
+        if (-not (Test-Path -LiteralPath $externalPresetsRoot -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $externalPresetsRoot | Out-Null
+        }
+        Write-Host "External preset directory: $externalPresetsRoot"
+        $externalPresetsPrepared = $true
+    } elseif ($sourceChoice -match '^(1|b|builtin|)$') {
+        $External = $false
+    } else {
+        throw "Invalid selection: $sourceChoice"
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($Client)) {
-    if ([Console]::IsInputRedirected) { throw "No client specified. Usage: .\install.ps1 -Client <$($clientProfiles.Keys -join '|')>" }
+    if ([Console]::IsInputRedirected) { throw "No client specified. Usage: .\install.ps1 -Client <$($clientProfiles.Keys -join '|')> [-Preset <name|path>] [-External]" }
     Write-Host 'Select the client to install:'
     $index = 1
     foreach ($name in $clientProfiles.Keys) { Write-Host ("  {0}) {1}" -f $index, $clientProfiles[$name].Label); $index++ }
@@ -694,8 +767,8 @@ if ([string]::IsNullOrWhiteSpace($Client)) {
 }
 $Client = $Client.Trim().ToLowerInvariant()
 if ($Client -eq 'all') {
-    foreach ($allClient in @('codex', 'zcode', 'opencode', 'dsh')) {
-        $allPreset = switch ($allClient) { 'codex' { 'gpt' } 'zcode' { 'ds' } 'opencode' { 'ds' } default { $null } }
+    foreach ($allClient in @('codex', 'zcode', 'dsh')) {
+        $allPreset = switch ($allClient) { 'codex' { 'gpt' } 'zcode' { 'glm' } default { $null } }
         Write-Host ''
         Write-Host "=== installing $allClient ==="
         $allArgs = @('-NoLogo', '-NoProfile', '-File', $PSCommandPath, '-Client', $allClient)
@@ -704,40 +777,83 @@ if ($Client -eq 'all') {
         if ($LASTEXITCODE -ne 0) { throw "Client $allClient failed; remaining clients were skipped." }
     }
     Write-Host ''
-    Write-Host 'All four clients installed.'
+    Write-Host 'All clients installed.'
     return
 }
 if (-not $clientProfiles.Contains($Client)) { throw "Unknown client: $Client (supported: $(@($clientProfiles.Keys) -join '|')|all)" }
 $profile = $clientProfiles[$Client]
 $label = $profile.Label
 
-$presetName = $Preset
 $rendered = $null
 $presetData = $null
 $expectedRoleCount = 0
+$presetName = $Preset
 if ($profile.RolesInstall -ne 'none') {
+$presetSelectedDir = $null
+$presetSearchRoot = $presetsRoot
+if ($External) {
+    $presetSearchRoot = $externalPresetsRoot
+    if (-not $externalPresetsPrepared) {
+        if (-not (Test-Path -LiteralPath $presetSearchRoot -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $presetSearchRoot | Out-Null
+        }
+        Write-Host "External preset directory: $presetSearchRoot"
+    }
+}
 if ([string]::IsNullOrWhiteSpace($presetName)) {
-    if ([Console]::IsInputRedirected) { throw "No preset specified. Usage: .\install.ps1 -Client $Client -Preset <$($profile.DefaultPreset)|name|path>" }
-    $available = @(Get-ChildItem -LiteralPath $presetsRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'preset.toml') -PathType Leaf } | Sort-Object Name)
-    if ($available.Count -eq 0) { throw "No presets found under: $presetsRoot" }
-    Write-Host 'Select the role preset to install:'
+    if ([Console]::IsInputRedirected) {
+        if ($External) { throw "No preset specified. Usage: .\install.ps1 -Client $Client -Preset <name> -External" }
+        throw "No preset specified. Usage: .\install.ps1 -Client $Client -Preset <$($profile.DefaultPreset)|name|path> [-External]"
+    }
+    $available = @(Get-ChildItem -LiteralPath $presetSearchRoot -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'preset.toml') -PathType Leaf } | Where-Object {
+        try { (Read-Preset (Join-Path $_.FullName 'preset.toml')).sections.Contains($profile.HostSection) } catch { $false }
+    } | Sort-Object Name)
+    if ($available.Count -eq 0) {
+        if ($External) {
+            Write-Host "No external presets support $Client in: $presetSearchRoot"
+            Write-Host 'Copy a built-in preset as a template, for example:'
+            Write-Host "  Copy-Item -Recurse '$presetsRoot\$($profile.DefaultPreset)' '$presetSearchRoot\$($profile.DefaultPreset)-local'"
+            Write-Host "Then edit '$presetSearchRoot\$($profile.DefaultPreset)-local\preset.toml' and rerun with: .\install.ps1 -Client $Client -Preset $($profile.DefaultPreset)-local -External"
+            Write-Host "Use [$($profile.HostSection)] in the preset host section for $label."
+            throw "No external presets support $Client in: $presetSearchRoot"
+        }
+        throw "No presets support $Client under: $presetsRoot"
+    }
+    Write-Host "Select the $label role preset to install:"
     for ($i = 0; $i -lt $available.Count; $i++) {
-        $mark = if ($available[$i].Name -eq $profile.DefaultPreset) { ' [default]' } else { '' }
+        $mark = if (-not $External -and $available[$i].Name -eq $profile.DefaultPreset) { ' [default]' } else { '' }
         $desc = try { [string](Read-Preset (Join-Path $available[$i].FullName 'preset.toml')).description } catch { '<unreadable preset>' }
         Write-Host ('  {0}) {1}{2} - {3}' -f ($i + 1), $available[$i].Name, $mark, $desc)
     }
     $choice = Read-Host 'Enter number or name (q to quit)'
     if ($choice -match '^[qQ]$') { return }
-    if ($choice -match '^\d+$' -and [int]$choice -ge 1 -and [int]$choice -le $available.Count) { $presetName = $available[[int]$choice - 1].Name }
-    else { $presetName = $choice }
+    $choiceNumber = 0
+    if ($choice -match '^\d+$' -and [int]::TryParse($choice, [ref]$choiceNumber) -and $choiceNumber -ge 1 -and $choiceNumber -le $available.Count) {
+        $selected = $available[$choiceNumber - 1]
+        $presetName = $selected.Name
+        $presetSelectedDir = $selected.FullName
+    } else {
+        $presetName = $choice
+        $selected = $available | Where-Object { $_.Name -ceq $choice } | Select-Object -First 1
+        if ($null -ne $selected) { $presetSelectedDir = $selected.FullName }
+    }
 }
-$presetDir = if (Test-Path -LiteralPath $presetName -PathType Container) { [IO.Path]::GetFullPath($presetName) } else { Join-Path $presetsRoot $presetName }
+$presetDir = if ($null -ne $presetSelectedDir) {
+    $presetSelectedDir
+} elseif (Test-Path -LiteralPath $presetName -PathType Container) {
+    [IO.Path]::GetFullPath($presetName)
+} elseif ($External) {
+    Join-Path $externalPresetsRoot $presetName
+} else {
+    Join-Path $presetsRoot $presetName
+}
 $presetFile = Join-Path $presetDir 'preset.toml'
 if (-not (Test-Path -LiteralPath $presetFile -PathType Leaf)) { throw "Preset not found: $presetName (expected $presetFile)" }
 $isManagedPreset = $presetDir.TrimEnd('\').StartsWith($presetsRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or $presetDir.TrimEnd('\').Equals($presetsRoot.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
 if ($isManagedPreset) { Assert-PresetSources $presetsRoot ([IO.Path]::GetFileName($presetDir.TrimEnd('\'))) $presetManifest }
 $presetData = Read-Preset $presetFile
 if (-not $presetData.sections.Contains($profile.HostSection)) { throw "Preset '$presetName' has no [$($profile.HostSection)] section and cannot be installed for $label" }
+Resolve-ModelBindings $presetData $profile.HostSection $modelBindingsFile
 $rendered = Convert-PresetToHostFiles $presetData $profile.HostSection $profile.RoleKind $presetDir
 $expectedRoleCount = $rendered.Count
 }
@@ -768,8 +884,6 @@ Assert-NoReparseChain $homePath
 
 $existingConfig = $null
 if ($profile.Contains('ConfigTemplate')) { $existingConfig = Join-Path $homePath 'config.toml' }
-$existingOpenCodeConfig = $null
-if ($profile.Contains('ConfigSource')) { $existingOpenCodeConfig = Join-Path $homePath 'opencode.json' }
 
 $stage = Join-Path $homePath ('.install-stage-' + [Guid]::NewGuid().ToString('N'))
 $backup = $null
@@ -778,12 +892,12 @@ $targets = @(
     @{ Name='docs'; Target=(Join-Path $homePath 'docs'); Candidate=(Join-Path $stage 'docs'); Kind='Directory'; BackedUp=$false; InstallStarted=$false }
 )
 $rolesDir = $profile.RolesDir
-# md agents are installed flat: ZCode only scans the top level of ~/.zcode/agents, opencode reads ~/.config/opencode/agent.
+# md agents are installed flat: the ZCode host only scans the top level of ~/.zcode/agents.
 if ($profile.RolesInstall -eq 'flat') {
     foreach ($agentName in $rendered.Files.Keys) {
         $targets += @{ Name="$rolesDir/$agentName"; Target=(Join-Path $homePath "$rolesDir\$agentName"); Candidate=(Join-Path $stage "$rolesDir\$agentName"); Kind='File'; BackedUp=$false; InstallStarted=$false }
     }
-    $managedList = Join-Path $homePath ("$rolesDir\.ai-vibecode-superpower.managed")
+    $managedList = Join-Path $homePath "$rolesDir\.ai-vibecode-superpower.managed"
     $previousManaged = @()
     if (Test-Path -LiteralPath $managedList -PathType Leaf) {
         $previousManaged = @(Get-Content -LiteralPath $managedList -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9][A-Za-z0-9._-]*\.md$' -and (Test-Path -LiteralPath (Join-Path $homePath "$rolesDir\$_") -PathType Leaf) })
@@ -795,7 +909,7 @@ if ($profile.RolesInstall -eq 'flat') {
     $legacyAgentsDir = Join-Path $homePath "$rolesDir\ai-vibecode-superpower"
     if (Test-Path -LiteralPath $legacyAgentsDir -PathType Container) {
         try {
-            Assert-AgentStructure $legacyAgentsDir $expectedRoleCount $profile.RoleKind
+            Assert-AgentStructure $legacyAgentsDir $expectedRoleCount
             $legacyNames = @(Get-ChildItem -LiteralPath $legacyAgentsDir -Filter '*.md' -File | Sort-Object Name | ForEach-Object { $_.Name })
             $expectedNames = @($rendered.Files.Keys | Sort-Object)
             if (($legacyNames -join '|') -ne ($expectedNames -join '|')) { throw "Legacy agent set differs from preset output" }
@@ -809,11 +923,6 @@ if ($profile.RolesInstall -eq 'flat') {
 }
 if ($null -ne $existingConfig) {
     $targets = @(@{ Name='config.toml'; Target=$existingConfig; Candidate=(Join-Path $stage 'config.toml'); Kind='File'; BackedUp=$false; InstallStarted=$false }) + $targets
-}
-$stagedOpenCodeConfig = $null
-if ($null -ne $existingOpenCodeConfig -and -not (Test-Path -LiteralPath $existingOpenCodeConfig -PathType Leaf)) {
-    $stagedOpenCodeConfig = Join-Path $stage 'opencode.json'
-    $targets = @(@{ Name='opencode.json'; Target=$existingOpenCodeConfig; Candidate=$stagedOpenCodeConfig; Kind='File'; BackedUp=$false; InstallStarted=$false }) + $targets
 }
 foreach ($skill in $profile.Skills) { $targets += @{ Name="skills/$($skill.Name)"; Target=(Join-Path $homePath "skills\$($skill.Name)"); Candidate=(Join-Path $stage "skills\$($skill.Name)"); Kind='Directory'; BackedUp=$false; InstallStarted=$false } }
 foreach ($target in $targets) { Assert-InstallTarget $target.Target $target.Kind }
@@ -855,7 +964,6 @@ try {
         }
     }
     if ($null -ne $existingConfig) { Merge-Config $profile.ConfigTemplate $existingConfig $profile.ProviderSettings (Join-Path $stage 'config.toml') }
-    if ($null -ne $stagedOpenCodeConfig) { Copy-Item $profile.ConfigSource $stagedOpenCodeConfig }
     Expand-Placeholders $stage $profile.Placeholder $homePath
     # 展开后不得残留任一宿主的 home 占位符或未解析 token，否则宿主会读到错误的文档路径。
     $guardFiles = @((Join-Path $stage 'AGENTS.md')) + @(Get-ChildItem -LiteralPath (Join-Path $stage 'skills') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'SKILL.md' })
@@ -883,9 +991,9 @@ try {
             Move-Item -LiteralPath $target.Candidate -Destination $target.Target
         }
     }
-    if ($profile.RolesInstall -eq 'flat') { Assert-AgentFiles (Join-Path $homePath $rolesDir) @($rendered.Files.Keys) $profile.RoleKind }
+    if ($profile.RolesInstall -eq 'flat') { Assert-AgentFiles (Join-Path $homePath $rolesDir) @($rendered.Files.Keys) }
     elseif ($profile.RolesInstall -eq 'directory') { Assert-TomlRoleStructure (Join-Path $homePath 'agents\ai-vibecode-superpower') $expectedRoleCount }
-    foreach ($note in $rendered.Ignored) { Write-Warning "Preset field not consumed: $note" }
+    if ($null -ne $rendered) { foreach ($note in $rendered.Ignored) { Write-Warning "Preset field not consumed: $note" } }
     Write-Host "$label configuration installed in: $homePath"
     if ($profile.RolesInstall -eq 'none') {
         Write-Host 'Standalone skills installed.'
@@ -896,18 +1004,14 @@ try {
     Write-Host "Restart $label to load the new configuration and skills."
     Write-Host "Backup directory: $backup"
     if ($Client -eq 'zcode') { Write-Host 'Unmanaged ZCode state (cli/, v2/, plugins, other skills and agents) was not modified.' }
-    if ($Client -eq 'opencode') {
-        if ($null -eq $stagedOpenCodeConfig) { Write-Host 'opencode.json exists; the installer did not overwrite it. Confirm its model matches the preset.' }
-        Write-Host 'Unmanaged opencode state (unrelated agents/skills) was not modified.'
-    }
     if ($Client -eq 'dsh') {
         Write-Host 'Unmanaged DSH state (settings.yaml, profiles, cli/, plugins and other skills) was not modified.'
         Write-Host 'Checking model tier declarations ...'
         $probeHit = $false
         $probeFiles = @(Join-Path $homePath 'settings.yaml')
-        $profileRoot = Join-Path $homePath 'profiles'
-        if (Test-Path -LiteralPath $profileRoot -PathType Container) {
-            $probeFiles += @(Get-ChildItem -LiteralPath $profileRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cordis.patch.yml' })
+        $profilesRootPath = Join-Path $homePath 'profiles'
+        if (Test-Path -LiteralPath $profilesRootPath -PathType Container) {
+            $probeFiles += @(Get-ChildItem -LiteralPath $profilesRootPath -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'cordis.patch.yml' })
         }
         foreach ($probeFile in $probeFiles) {
             if (-not (Test-Path -LiteralPath $probeFile -PathType Leaf)) { continue }
