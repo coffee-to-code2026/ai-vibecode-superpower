@@ -128,10 +128,44 @@ preset_fail() {
 
 if [ "${1:-}" = "--update-role-manifest" ]; then
     [ -d "$presets_root" ] || die "Missing presets root: $presets_root"
+    um_bodies_root=$script_dir/shared/roles/bodies
+    um_targets_file=$um_bodies_root/targets.txt
     um_tmp_manifest=$preset_manifest.tmp
     um_tmp_list=$(mktemp) || die 'Could not create temporary file.'
     um_tmp_files=$(mktemp) || { rm -f -- "$um_tmp_list"; die 'Could not create temporary file.'; }
-    trap 'rm -f -- "$um_tmp_list" "$um_tmp_files" "$um_tmp_manifest"' EXIT HUP INT TERM
+    um_tmp_targets=$(mktemp) || { rm -f -- "$um_tmp_list" "$um_tmp_files"; die 'Could not create temporary file.'; }
+    trap 'rm -f -- "$um_tmp_list" "$um_tmp_files" "$um_tmp_targets" "$um_tmp_manifest"' EXIT HUP INT TERM
+    assert_target "$um_targets_file" file || die "Invalid shared role targets: $um_targets_file"
+    [ -f "$um_targets_file" ] || die "Missing shared role targets: $um_targets_file"
+    um_cr=$(printf '\r')
+    sed "s/${um_cr}\$//" "$um_targets_file" > "$um_tmp_targets"
+    [ -s "$um_tmp_targets" ] || die "Empty shared role targets: $um_targets_file"
+    while IFS= read -r um_target || [ -n "$um_target" ]; do
+        um_preset=${um_target%%/*}
+        um_filename=${um_target##*/}
+        um_id=${um_filename%.md}
+        case "$um_preset" in
+            ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) die "Invalid shared role target: $um_target" ;;
+        esac
+        case "$um_id" in
+            ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) die "Invalid shared role target: $um_target" ;;
+        esac
+        [ "$um_target" = "$um_preset/roles/$um_id.md" ] || die "Invalid shared role target: $um_target"
+        um_source=$um_bodies_root/$um_filename
+        um_destination=$presets_root/$um_target
+        assert_directory_container "$presets_root/$um_preset/roles" || die "Invalid preset roles directory: $um_preset"
+        [ -d "$presets_root/$um_preset/roles" ] && [ -f "$presets_root/$um_preset/preset.toml" ] || die "Missing preset or roles directory: $um_preset"
+        assert_target "$um_source" file || die "Invalid shared role body: $um_source"
+        [ -f "$um_source" ] || die "Missing shared role body: $um_source"
+        assert_target "$um_destination" file || die "Invalid shared role target: $um_destination"
+    done < "$um_tmp_targets"
+    while IFS= read -r um_target || [ -n "$um_target" ]; do
+        um_source=$um_bodies_root/${um_target##*/}
+        um_destination=$presets_root/$um_target
+        if ! cmp -s "$um_source" "$um_destination"; then
+            cp "$um_source" "$um_destination" || die "Could not synchronize shared role body: $um_target"
+        fi
+    done < "$um_tmp_targets"
     : > "$um_tmp_manifest"
     find "$presets_root" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort > "$um_tmp_list"
     um_sources=0
@@ -167,7 +201,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            printf '%s\n' 'Usage: sh install.sh [--external] <codex|zcode|dsh|all> [preset]'
+            printf '%s\n' 'Usage: sh install.sh [--external] <codex|dsh|all> [preset]'
             exit 0
             ;;
         --)
@@ -231,35 +265,32 @@ fi
 client=$positional_client
 if [ -z "$client" ]; then
     if [ -t 0 ]; then
-        printf '%s\n' 'Select the client to install:' '  1) Codex' '  2) ZCode' '  3) DSH' '  4) All'
+        printf '%s\n' 'Select the client to install:' '  1) Codex' '  2) DSH' '  3) All'
         printf 'Enter number or name (q to quit): '
         read -r client_choice
         case "$client_choice" in
             1|[cC]odex) client=codex ;;
-            2|[zZ][cC]ode) client=zcode ;;
-            3|[dD][sS][hH]) client=dsh ;;
-            4|[aA][lL][lL]) client=all ;;
+            2|[dD][sS][hH]) client=dsh ;;
+            3|[aA][lL][lL]) client=all ;;
             [qQ]) exit 0 ;;
             *) die "Invalid selection: $client_choice" ;;
         esac
     else
-        die 'No client specified. Usage: sh install.sh <codex|zcode|dsh|all> [preset] [--external]'
+        die 'No client specified. Usage: sh install.sh <codex|dsh|all> [preset] [--external]'
     fi
 fi
 case "$client" in
     [cC]odex) client=codex ;;
-    [zZ][cC]ode) client=zcode ;;
     [dD][sS][hH]) client=dsh ;;
     [aA][lL][lL]) client=all ;;
-    *) die "Unknown client: $client (supported: codex|zcode|dsh|all)" ;;
+    *) die "Unknown client: $client (supported: codex|dsh|all)" ;;
 esac
 
-# Codex 与 ZCode 完全跟随上游；额外只加 dsh（无角色文件）。任一失败立即停止。
+# 本仓库只维护 Codex 与 dsh：all 按顺序事务安装，任一失败立即停止。
 if [ "$client" = all ]; then
-    for all_client in codex zcode dsh; do
+    for all_client in codex dsh; do
         case "$all_client" in
             codex) all_preset=gpt ;;
-            zcode) all_preset=glm ;;
             *) all_preset= ;;
         esac
         printf '\n=== installing %s ===\n' "$all_client"
@@ -298,22 +329,6 @@ case "$client" in
         skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
         has_config=1
         ;;
-    zcode)
-        client_label=ZCode
-        home_env=ZCODE_HOME
-        default_home=.zcode
-        role_kind=md
-        roles_install=flat
-        roles_dir_name=agents
-        config_mode=none
-        host_section=zcode
-        default_preset=glm
-        placeholder=ZCODE_HOME
-        source_instructions=$script_dir/shared/global-instructions.md
-        source_docs=$script_dir/zcode-global-config/docs
-        skill_assets_dir=
-        skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
-        ;;
     dsh)
         client_label=dsh
         home_env=DSH_HOME
@@ -341,7 +356,7 @@ skill_source_dir() {
 
 # ---- 预设（preset）解析与渲染 ----
 
-# 受限 TOML 表头解析：仅允许 [zcode]、[codex]、[[<host>.role]]；引号表头与未知表统一报错。
+# 受限 TOML 表头解析：仅允许 [codex]、[[<host>.role]]；引号表头与未知表统一报错。
 parse_preset_header() {
     ph_line=$1
     if ! ph_result=$(printf '%s\n' "$ph_line" | LC_ALL=C awk '
@@ -370,8 +385,8 @@ parse_preset_header() {
                         sub(/\.role$/, "", header)
                         print header; print 1; exit 0
                     }
-                    # [<host>]：必须单括号形式且 host ∈ {zcode, codex}（ps1:111 白名单）
-                    if (header != "zcode" && header != "codex") exit 1
+                    # [<host>]：必须单括号形式且 host 为 codex（本仓库只维护 Codex 预设）
+                    if (header != "codex") exit 1
                     print header; print 0; exit 0
                 }
             }
@@ -485,9 +500,7 @@ read_preset() {
     P_DESC=
     P_SECTION_COUNT=0
     P_ROLES=0
-    P_HOST_zcode_SET=0
     P_HOST_codex_SET=0
-    P_HOST_zcode_MODEL_SET=0
     P_HOST_codex_MODEL_SET=0
     rp_host=
     rp_role=
@@ -732,10 +745,14 @@ resolve_model_bindings() {
                         ''|[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
                             die "Invalid local model reference in $preset_file: $RMB_EFFECTIVE (expected local:<key>)" ;;
                     esac
+                    pset "P_R${rmb_role}_LOCAL_KEY" "$rmb_key"
                     case " $rmb_required " in
                         *" $rmb_key "*) ;;
                         *) rmb_required="${rmb_required:+$rmb_required }$rmb_key" ;;
                     esac
+                    ;;
+                *)
+                    pset "P_R${rmb_role}_LOCAL_KEY" ""
                     ;;
             esac
         fi
@@ -762,6 +779,7 @@ resolve_model_bindings() {
     if [ -n "$rmb_missing" ]; then
         die "Missing model binding keys in $rmb_file [$rmb_host]: $rmb_missing"
     fi
+    collect_model_variants
     rmb_role=1
     while [ "$rmb_role" -le "$P_ROLES" ]; do
         if [ "$(pget "P_R${rmb_role}_HOST")" = "$rmb_host" ]; then
@@ -780,6 +798,234 @@ resolve_model_bindings() {
         fi
         rmb_role=$((rmb_role+1))
     done
+}
+
+# 枚举 ZCode 后缀 provider 变体：精确键是默认组；<key>_<label> 是额外组。
+# 只用绑定文件显式写出的键；label 必须小写；被引用的所有 key 必须有同一 label。
+collect_model_variants() {
+    cmv_labels_file=$render_dir/variant-labels.txt
+    cmv_rows_file=$render_dir/variants.tsv
+    : > "$cmv_labels_file"
+    : > "$cmv_rows_file"
+    [ "$rmb_host" = zcode ] || return 0
+    [ -n "$rmb_required" ] || return 0
+
+    cmv_labels=
+    cmv_i=1
+    while [ "$cmv_i" -le "${MB_COUNT:-0}" ]; do
+        cmv_key=$(pget "MB_KEY_${cmv_i}")
+        cmv_is_required=0
+        case " $rmb_required " in *" $cmv_key "*) cmv_is_required=1 ;; esac
+        cmv_role=1
+        while [ "$cmv_role" -le "$P_ROLES" ]; do
+            if [ "$(pget "P_R${cmv_role}_HOST")" = "$rmb_host" ]; then
+                cmv_base_key=$(pget "P_R${cmv_role}_LOCAL_KEY")
+                if [ -n "$cmv_base_key" ]; then
+                    case "$cmv_key" in
+                        "$cmv_base_key"_*)
+                            cmv_label=${cmv_key#"$cmv_base_key"_}
+                            case "$cmv_label" in
+                                ''|[!a-z0-9]*|*[!a-z0-9_-]*)
+                                    # 显式引用的 key 优先，不会被当作更短 key 的变体。
+                                    if [ "$cmv_is_required" = 0 ]; then
+                                        die "Invalid model variant label in $rmb_file: $cmv_key (expected <key>_<lowercase-label>)"
+                                    fi
+                                    ;;
+                                *)
+                                    if [ "$cmv_is_required" = 0 ]; then
+                                        case " $cmv_labels " in
+                                            *" $cmv_label "*) ;;
+                                            *) cmv_labels="${cmv_labels:+$cmv_labels }$cmv_label" ;;
+                                        esac
+                                    fi
+                                    ;;
+                            esac
+                            ;;
+                    esac
+                fi
+            fi
+            cmv_role=$((cmv_role+1))
+        done
+        cmv_i=$((cmv_i+1))
+    done
+    [ -n "$cmv_labels" ] || return 0
+
+    cmv_sorted=$(printf '%s\n' $cmv_labels | LC_ALL=C sort -u)
+    cmv_missing=
+    for cmv_label in $cmv_sorted; do
+        for cmv_key in $rmb_required; do
+            if ! mb_find_binding "${cmv_key}_${cmv_label}"; then
+                cmv_missing="${cmv_missing:+$cmv_missing, }${cmv_key}_${cmv_label}"
+            fi
+        done
+    done
+    if [ -n "$cmv_missing" ]; then
+        die "Variant labels must cover every referenced key in $rmb_file [$rmb_host]; missing: $cmv_missing"
+    fi
+
+    : > "$render_dir/all-bindings.tsv"
+    for cmv_key in $rmb_required; do
+        if ! mb_find_binding "$cmv_key"; then
+            die "Missing model binding key in $rmb_file [$rmb_host]: $cmv_key"
+        fi
+        validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$rmb_file:$MB_FOUND_LINE ($rmb_host/$cmv_key)"
+        printf '%s\t%s\t%s\n' "$cmv_key" "" "$MB_FOUND_VALUE" >> "$render_dir/all-bindings.tsv"
+    done
+    for cmv_label in $cmv_sorted; do
+        for cmv_key in $rmb_required; do
+            if ! mb_find_binding "${cmv_key}_${cmv_label}"; then
+                die "Missing model binding key in $rmb_file [$rmb_host]: ${cmv_key}_${cmv_label}"
+            fi
+            validate_model_binding_value "$rmb_host" "$MB_FOUND_VALUE" "$rmb_file:$MB_FOUND_LINE ($rmb_host/${cmv_key}_${cmv_label})"
+            printf '%s\t%s\t%s\n' "$cmv_key" "$cmv_label" "$MB_FOUND_VALUE" >> "$cmv_rows_file"
+            printf '%s\t%s\t%s\n' "$cmv_key" "$cmv_label" "$MB_FOUND_VALUE" >> "$render_dir/all-bindings.tsv"
+        done
+        printf '%s\n' "$cmv_label" >> "$cmv_labels_file"
+    done
+    if ! LC_ALL=C awk -F '\t' '
+        { key = $1 "\t" $3; if (seen[key]++) { printf "Duplicate model binding for key %s: %s\n", $1, $3 > "/dev/stderr"; exit 1 } }
+    ' "$render_dir/all-bindings.tsv"; then
+        die "Duplicate model binding value in $rmb_file [$rmb_host]"
+    fi
+}
+
+# 按 label 复制 ZCode 角色并生成同 label 正文；单 provider 时保持原输出。
+expand_model_variants() {
+    vx_labels_file=$render_dir/variant-labels.txt
+    [ -s "$vx_labels_file" ] || return 0
+
+    vx_original_roles=$P_ROLES
+    vx_body_root=$render_dir/expanded/roles
+    render_body_root=$vx_body_root
+    mkdir -p "$vx_body_root" || die "Could not create variant body directory: $vx_body_root"
+
+    # 只标注参与 provider 变体的角色；固定 model 的角色保持无标注，按正常路由派发。
+    vx_role=1
+    while [ "$vx_role" -le "$vx_original_roles" ]; do
+        if [ "$(pget "P_R${vx_role}_HOST")" = "$host_section" ]; then
+            if [ -n "$(pget "P_R${vx_role}_LOCAL_KEY")" ]; then
+                vx_model=$(pget "P_R${vx_role}_model")
+                vx_orig_desc=$(pget "P_R${vx_role}_description")
+                pset "P_R${vx_role}_ORIG_DESCRIPTION" "$vx_orig_desc"
+                if [ "$(pget "P_R${vx_role}_SET_skill_desc")" = 1 ]; then
+                    vx_orig_skill=$(pget "P_R${vx_role}_skill_desc")
+                else
+                    vx_orig_skill=$vx_orig_desc
+                fi
+                pset "P_R${vx_role}_ORIG_SKILL_DESC" "$vx_orig_skill"
+                if [ "$(pget "P_R${vx_role}_SET_description")" = 1 ]; then
+                    pset "P_R${vx_role}_description" "${vx_orig_desc}（model: ${vx_model}）"
+                    pset "P_R${vx_role}_SET_description" 1
+                fi
+                pset "P_R${vx_role}_skill_desc" "${vx_orig_skill}（model: ${vx_model}）"
+                pset "P_R${vx_role}_SET_skill_desc" 1
+            fi
+        fi
+        vx_role=$((vx_role+1))
+    done
+
+    vx_variant_ids=
+    vx_role=1
+    while [ "$vx_role" -le "$vx_original_roles" ]; do
+        if [ "$(pget "P_R${vx_role}_HOST")" = "$host_section" ]; then
+            if [ -n "$(pget "P_R${vx_role}_LOCAL_KEY")" ]; then
+                vx_variant_ids="${vx_variant_ids:+$vx_variant_ids }$(pget "P_R${vx_role}_id")"
+            fi
+            if [ "$(pget "P_R${vx_role}_SET_body")" = 1 ]; then
+                vx_body_rel=$(pget "P_R${vx_role}_body")
+            else
+                vx_body_rel=$(pget "P_R${vx_role}_id").md
+            fi
+            case "$vx_body_rel" in
+                ''|/*) die "Invalid role body path in [$host_section]/$(pget "P_R${vx_role}_id"): $vx_body_rel" ;;
+            esac
+            case "/$vx_body_rel/" in
+                */../*) die "Invalid role body path in [$host_section]/$(pget "P_R${vx_role}_id"): $vx_body_rel" ;;
+            esac
+            vx_src=$preset_dir/roles/$vx_body_rel
+            [ -f "$vx_src" ] || die "Role body file missing: $vx_src"
+            vx_dst=$vx_body_root/$vx_body_rel
+            mkdir -p "$(dirname "$vx_dst")" || die "Could not create variant body directory: $(dirname "$vx_dst")"
+            cp "$vx_src" "$vx_dst" || die "Could not copy role body: $vx_src"
+        fi
+        vx_role=$((vx_role+1))
+    done
+
+    while IFS= read -r vx_label || [ -n "$vx_label" ]; do
+        [ -n "$vx_label" ] || continue
+        vx_role=1
+        while [ "$vx_role" -le "$vx_original_roles" ]; do
+            if [ "$(pget "P_R${vx_role}_HOST")" = "$host_section" ]; then
+                vx_key=$(pget "P_R${vx_role}_LOCAL_KEY")
+                if [ -n "$vx_key" ]; then
+                    vx_model=$(LC_ALL=C awk -F '\t' -v k="$vx_key" -v l="$vx_label" '$1 == k && $2 == l { print $3; exit }' "$render_dir/variants.tsv")
+                    [ -n "$vx_model" ] || die "Missing model variant in $rmb_file [$rmb_host]: ${vx_key}_${vx_label}"
+                    vx_new=$((P_ROLES+1))
+                    P_ROLES=$vx_new
+                    pset "P_R${vx_new}_HOST" "$host_section"
+                    for vx_field in id name description effort readonly model body color tools thoughtLevel model_reasoning_effort sandbox_mode skill_desc; do
+                        pset "P_R${vx_new}_SET_${vx_field}" "$(pget "P_R${vx_role}_SET_${vx_field}")"
+                        pset "P_R${vx_new}_ARR_${vx_field}" "$(pget "P_R${vx_role}_ARR_${vx_field}")"
+                        pset "P_R${vx_new}_${vx_field}" "$(pget "P_R${vx_role}_${vx_field}")"
+                        vx_n=$(pget "P_R${vx_role}_ARRN_${vx_field}")
+                        pset "P_R${vx_new}_ARRN_${vx_field}" "$vx_n"
+                        vx_j=1
+                        while [ "$vx_j" -le "${vx_n:-0}" ]; do
+                            pset "P_R${vx_new}_ELEM_${vx_field}_${vx_j}" "$(pget "P_R${vx_role}_ELEM_${vx_field}_${vx_j}")"
+                            vx_j=$((vx_j+1))
+                        done
+                    done
+                    pset "P_R${vx_new}_BOOL_readonly" "$(pget "P_R${vx_role}_BOOL_readonly")"
+                    pset "P_R${vx_new}_LOCAL_KEY" ""
+                    vx_base_id=$(pget "P_R${vx_role}_id")
+                    vx_base_name=$(pget "P_R${vx_role}_name")
+                    pset "P_R${vx_new}_id" "${vx_base_id}_${vx_label}"
+                    pset "P_R${vx_new}_name" "${vx_base_name}_${vx_label}"
+                    pset "P_R${vx_new}_model" "$vx_model"
+                    pset "P_R${vx_new}_SET_model" 1
+                    pset "P_R${vx_new}_body" "__variants/${vx_label}/${vx_base_id}.md"
+                    pset "P_R${vx_new}_SET_body" 1
+                    vx_orig_desc=$(pget "P_R${vx_role}_ORIG_DESCRIPTION")
+                    vx_orig_skill=$(pget "P_R${vx_role}_ORIG_SKILL_DESC")
+                    if [ "$(pget "P_R${vx_role}_SET_description")" = 1 ]; then
+                        pset "P_R${vx_new}_description" "${vx_orig_desc}（model: ${vx_model}）"
+                        pset "P_R${vx_new}_SET_description" 1
+                    fi
+                    pset "P_R${vx_new}_skill_desc" "${vx_orig_skill}（model: ${vx_model}）"
+                    pset "P_R${vx_new}_SET_skill_desc" 1
+                    if [ "$(pget "P_R${vx_role}_SET_body")" = 1 ]; then
+                        vx_body_rel=$(pget "P_R${vx_role}_body")
+                    else
+                        vx_body_rel="${vx_base_id}.md"
+                    fi
+                    vx_src=$preset_dir/roles/$vx_body_rel
+                    vx_dst=$vx_body_root/__variants/$vx_label/$vx_base_id.md
+                    mkdir -p "$(dirname "$vx_dst")" || die "Could not create variant body directory: $(dirname "$vx_dst")"
+                    if ! LC_ALL=C awk -v suffix="_${vx_label}" -v ids="$vx_variant_ids" '
+                        function has_variant(id, n, a, i) {
+                            n = split(ids, a, " ")
+                            for (i = 1; i <= n; i++) if (a[i] == id) return 1
+                            return 0
+                        }
+                        {
+                            line = $0
+                            out = ""
+                            while (match(line, /\{\{role:[A-Za-z0-9_-]+\}\}/)) {
+                                ref = substr(line, RSTART + 7, RLENGTH - 9)
+                                repl = "{{role:" ref (has_variant(ref) ? suffix : "") "}}"
+                                out = out substr(line, 1, RSTART - 1) repl
+                                line = substr(line, RSTART + RLENGTH)
+                            }
+                            print out line
+                        }
+                    ' "$vx_src" > "$vx_dst"; then
+                        die "Role [$host_section]/$vx_base_id variant body references could not be prepared: $vx_src"
+                    fi
+                fi
+            fi
+            vx_role=$((vx_role+1))
+        done
+    done < "$vx_labels_file"
 }
 
 # YAML/双引号安全转义：\ → \\、" → \"；结尾哨兵 X 由调用方剥掉，防止命令替换吞掉结尾换行。
@@ -895,13 +1141,8 @@ render_preset() {
         if [ -z "$(trim_ws "$r_model")" ]; then
             die "Role [$host_section]/$r_id has no model (neither role model nor [$host_section] model)"
         fi
-        if [ "$role_kind" = md ]; then
-            r_effort_key=thoughtLevel
-            r_foreign_key=model_reasoning_effort
-        else
-            r_effort_key=model_reasoning_effort
-            r_foreign_key=thoughtLevel
-        fi
+        r_effort_key=model_reasoning_effort
+        r_foreign_key=thoughtLevel
         if [ "$(pget "P_R${rridx}_SET_${r_effort_key}")" = 1 ]; then
             if [ "$(pget "P_R${rridx}_SET_effort")" = 1 ]; then
                 die "Role [$host_section]/$r_id must not set both effort and $r_effort_key"
@@ -928,7 +1169,7 @@ render_preset() {
         else
             r_body_rel="$r_id.md"
         fi
-        r_body_file=$preset_dir/roles/$r_body_rel
+        r_body_file=${render_body_root:-$preset_dir/roles}/$r_body_rel
         if [ ! -f "$r_body_file" ]; then
             die "Role body file missing: $r_body_file"
         fi
@@ -968,60 +1209,6 @@ render_preset() {
             }
         ' "$render_dir/body.pre.$rridx" > "$render_dir/body.$rridx"
 
-        if [ "$role_kind" = md ]; then
-            if [ "$(pget "P_R${rridx}_SET_sandbox_mode")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: sandbox_mode is not consumed by ZCode" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_model_reasoning_effort")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: model_reasoning_effort is not consumed by ZCode" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_color")" = 1 ]; then
-                r_color=$(pget "P_R${rridx}_color")
-            elif [ "$r_readonly" != true ]; then
-                r_color=green
-            elif [ "$r_effort" = max ]; then
-                r_color=orange
-            else
-                r_color=cyan
-            fi
-            r_desc_q=$(escape_quoted_apply "$r_desc"); r_desc_q=${r_desc_q%X}
-            r_model_q=$(escape_quoted_apply "$r_model"); r_model_q=${r_model_q%X}
-            {
-                printf '%s\n' '---'
-                printf 'name: %s\n' "$r_name"
-                printf 'description: "%s"\n' "$r_desc_q"
-                printf 'model: "%s"\n' "$r_model_q"
-                printf 'thoughtLevel: %s\n' "$r_effort"
-                printf 'color: %s\n' "$r_color"
-                if [ "$r_readonly" = true ]; then
-                    if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
-                        if [ "$(pget "P_R${rridx}_ARR_tools")" != 1 ]; then
-                            die "Role [$host_section]/$r_id: tools must be an array"
-                        fi
-                        r_tools=
-                        r_tool_count=$(pget "P_R${rridx}_ARRN_tools")
-                        rt_j=1
-                        while [ "$rt_j" -le "$r_tool_count" ]; do
-                            rt_elem=$(pget "P_R${rridx}_ELEM_tools_${rt_j}")
-                            if [ -z "$r_tools" ]; then r_tools=$rt_elem; else r_tools="$r_tools, $rt_elem"; fi
-                            rt_j=$((rt_j+1))
-                        done
-                    else
-                        r_tools='Read, Bash, WebFetch, WebSearch, TodoWrite'
-                    fi
-                    printf 'tools: [%s]\n' "$r_tools"
-                else
-                    if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
-                        die "Role [$host_section]/$r_id must not set tools for a writable role"
-                    fi
-                fi
-                printf '%s\n' '---'
-                printf '%s\n' ''
-                cat "$render_dir/body.$rridx"
-                printf '\n'
-            } > "$rd_files/$r_name.md"
-            printf '%s\n' "$r_name.md" >> "$render_dir/names.txt"
-        else
             if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
                 printf '%s\n' "[$host_section]/${r_id}: tools is not consumed by Codex" >> "$render_dir/ignored.txt"
             fi
@@ -1052,7 +1239,6 @@ render_preset() {
                 printf 'sandbox_mode = "%s"\n' "$r_sandbox_q"
             } > "$rd_files/$r_name.toml"
             printf '%s\n' "$r_name.toml" >> "$render_dir/names.txt"
-        fi
 
         if [ "$(pget "P_R${rridx}_SET_skill_desc")" = 1 ]; then
             r_route_desc=$(pget "P_R${rridx}_skill_desc")
@@ -1152,32 +1338,6 @@ assert_toml_structure() {
     done
 }
 
-# legacy 子目录探测：结构校验通过且文件名单与渲染产物一致时返回 0，允许在 if 条件上下文安全失败。
-legacy_dir_matches_render() {
-    lr_dir=$1
-    lr_count=0
-    for lr_file in "$lr_dir"/*.md; do
-        if [ -f "$lr_file" ]; then lr_count=$((lr_count+1)); fi
-    done
-    if [ "$lr_count" -ne "$role_count" ]; then return 1; fi
-    for lr_file in "$lr_dir"/*.md; do
-        if [ -f "$lr_file" ]; then
-            assert_agent_file "$lr_file" || return 1
-        fi
-    done
-    lr_actual=
-    for lr_file in "$lr_dir"/*.md; do
-        if [ -f "$lr_file" ]; then
-            lr_actual="$lr_actual${lr_file##*/}
-"
-        fi
-    done
-    lr_actual=$(printf '%s' "$lr_actual" | LC_ALL=C sort)
-    lr_expected=$(LC_ALL=C sort "$render_dir/names.txt")
-    [ "$lr_actual" = "$lr_expected" ] || return 1
-    return 0
-}
-
 # 先校验目标 home，再开始任何渲染或写入；拒绝路径时不得先创建目录。
 if [ -z "${HOME:-}" ]; then
     die "HOME is not set"
@@ -1193,6 +1353,7 @@ assert_path_chain "$raw_home" || die "Unsafe $client_label home path: $raw_home"
 client_home=$(normalize_absolute_path "$raw_home") || die "Could not normalize $client_label home: $raw_home"
 case "$client_home" in /|.) die "Refusing unsafe $client_label home: $client_home" ;; esac
 assert_path_chain "$client_home" || die "Unsafe $client_label home path: $client_home"
+
 
 # dsh 没有角色文件机制：跳过预设解析与渲染，只安装指令、文档与 skills。
 if [ "$role_kind" = none ]; then
@@ -1319,9 +1480,9 @@ else
         die "Preset '$preset_display_name' has no [$host_section] section and cannot be installed for $client_label"
     fi
     resolve_model_bindings
+    expand_model_variants
     render_preset
     role_count=$ROLE_COUNT_OUT
-
 fi
 
 required_sources="$presets_root $source_docs $source_system_docs $source_instructions $shared_skills"
@@ -1562,40 +1723,6 @@ for target_spec in \
 done
 if [ "$roles_install" = directory ]; then
     assert_target "$client_home/agents/ai-vibecode-superpower" directory || die "Unsafe install target: $client_home/agents/ai-vibecode-superpower"
-elif [ "$roles_install" = flat ]; then
-    while IFS= read -r agent_name || [ -n "$agent_name" ]; do
-        [ -n "$agent_name" ] || continue
-        assert_target "$client_home/$roles_dir_name/$agent_name" file || die "Unsafe install target: $client_home/$roles_dir_name/$agent_name"
-    done < "$render_dir/names.txt"
-fi
-legacy_agents_dir=$client_home/$roles_dir_name/ai-vibecode-superpower
-legacy_agents_managed=0
-if [ "$roles_install" = flat ] && [ -d "$legacy_agents_dir" ]; then
-    if legacy_dir_matches_render "$legacy_agents_dir"; then
-        assert_target "$legacy_agents_dir" directory || die "Unsafe install target: $legacy_agents_dir"
-        legacy_agents_managed=1
-    else
-        printf '%s\n' "Warning: legacy managed agent directory does not match the preset; left untouched: $legacy_agents_dir" >&2
-    fi
-fi
-managed_list=$client_home/$roles_dir_name/.ai-vibecode-superpower.managed
-stale_list=$render_dir/stale.txt
-: > "$stale_list"
-if [ "$roles_install" = flat ] && [ -f "$managed_list" ]; then
-    while IFS= read -r managed_name || [ -n "$managed_name" ]; do
-        managed_name=$(trim_ws "$managed_name")
-        [ -n "$managed_name" ] || continue
-        printf '%s\n' "$managed_name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*\.md$' || continue
-        path_exists "$client_home/$roles_dir_name/$managed_name" || continue
-        LC_ALL=C grep -Fqx -- "$managed_name" "$render_dir/names.txt" && continue
-        printf '%s\n' "$managed_name" >> "$stale_list"
-    done < "$managed_list"
-fi
-if [ "$roles_install" = flat ]; then
-    while IFS= read -r stale_name || [ -n "$stale_name" ]; do
-        [ -n "$stale_name" ] || continue
-        assert_target "$client_home/$roles_dir_name/$stale_name" file || die "Unsafe install target: $client_home/$roles_dir_name/$stale_name"
-    done < "$stale_list"
 fi
 if [ "$has_config" -eq 1 ]; then
     assert_target "$client_home/config.toml" file || die "Unsafe install target: $client_home/config.toml"
@@ -1697,18 +1824,11 @@ dsh_probe_model_tiers() {
     fi
 }
 
-mkdir -p -- "$stage_dir/state/backed-up" "$stage_dir/state/install-started" "$stage_dir/skills"
-[ "$roles_install" != none ] && mkdir -p -- "$stage_dir/$roles_dir_name"
+mkdir -p -- "$stage_dir/state/backed-up" "$stage_dir/state/install-started" "$stage_dir/agents" "$stage_dir/skills"
 cp "$source_instructions" "$stage_dir/AGENTS.md"
 cp -R "$source_docs" "$stage_dir/docs"
 cp -R "$source_system_docs" "$stage_dir/docs/system"
-if [ "$roles_install" = flat ]; then
-    while IFS= read -r rendered_name || [ -n "$rendered_name" ]; do
-        [ -n "$rendered_name" ] || continue
-        cp -- "$render_dir/files/$rendered_name" "$stage_dir/$roles_dir_name/$rendered_name"
-    done < "$render_dir/names.txt"
-    LC_ALL=C sort "$render_dir/names.txt" > "$stage_dir/$roles_dir_name/.ai-vibecode-superpower.managed"
-elif [ "$roles_install" = directory ]; then
+if [ "$roles_install" = directory ]; then
     mkdir -p -- "$stage_dir/agents/ai-vibecode-superpower"
     while IFS= read -r rendered_name || [ -n "$rendered_name" ]; do
         [ -n "$rendered_name" ] || continue
@@ -1764,9 +1884,7 @@ if [ "$has_config" -eq 1 ]; then
     mv "$stage_dir/merged-config.toml" "$stage_dir/config.toml"
     assert_safe_toml_merge_input "$stage_dir/config.toml"
 fi
-if [ "$roles_install" = flat ]; then
-    assert_agent_structure "$stage_dir/$roles_dir_name" "$role_count"
-elif [ "$roles_install" = directory ]; then
+if [ "$roles_install" = directory ]; then
     assert_toml_structure "$stage_dir/agents/ai-vibecode-superpower" "$role_count"
 fi
 escaped_home=$(printf '%s' "$client_home" | sed 's/[\\&|]/\\&/g')
@@ -1792,18 +1910,7 @@ manifest=$stage_dir/targets.tsv
 printf 'AGENTS.md\t%s\t%s\tfile\treplace\n' "$client_home/AGENTS.md" "$stage_dir/AGENTS.md" > "$manifest"
 [ "$has_config" -eq 1 ] && printf 'config.toml\t%s\t%s\tfile\treplace\n' "$client_home/config.toml" "$stage_dir/config.toml" >> "$manifest"
 printf 'docs\t%s\t%s\tdirectory\treplace\n' "$client_home/docs" "$stage_dir/docs" >> "$manifest"
-if [ "$roles_install" = flat ]; then
-    while IFS= read -r agent_name || [ -n "$agent_name" ]; do
-        [ -n "$agent_name" ] || continue
-        printf '%s/%s\t%s\t%s\tfile\treplace\n' "$roles_dir_name" "$agent_name" "$client_home/$roles_dir_name/$agent_name" "$stage_dir/$roles_dir_name/$agent_name" >> "$manifest"
-    done < "$render_dir/names.txt"
-    while IFS= read -r stale_name || [ -n "$stale_name" ]; do
-        [ -n "$stale_name" ] || continue
-        printf '%s/%s\t%s\t-\tfile\tbackup-remove\n' "$roles_dir_name" "$stale_name" "$client_home/$roles_dir_name/$stale_name" >> "$manifest"
-    done < "$stale_list"
-    printf '%s/.ai-vibecode-superpower.managed\t%s\t%s\tfile\treplace\n' "$roles_dir_name" "$managed_list" "$stage_dir/$roles_dir_name/.ai-vibecode-superpower.managed" >> "$manifest"
-    [ "$legacy_agents_managed" -eq 1 ] && printf '%s/ai-vibecode-superpower\t%s\t-\tdirectory\tbackup-remove\n' "$roles_dir_name" "$legacy_agents_dir" >> "$manifest"
-elif [ "$roles_install" = directory ]; then
+if [ "$roles_install" = directory ]; then
     printf 'agents/ai-vibecode-superpower\t%s\t%s\tdirectory\treplace\n' "$client_home/agents/ai-vibecode-superpower" "$stage_dir/agents/ai-vibecode-superpower" >> "$manifest"
 fi
 for skill_spec in $skill_specs; do printf 'skills/%s\t%s\t%s\tdirectory\treplace\n' "${skill_spec%%:*}" "$client_home/skills/${skill_spec%%:*}" "$stage_dir/skills/${skill_spec%%:*}" >> "$manifest"; done
@@ -1841,16 +1948,7 @@ while IFS="$(printf '\t')" read -r target_name target_path candidate_path target
         fi
     fi
 done < "$manifest"
-if [ "$roles_install" = flat ]; then
-    # 平铺目录含用户自建文件：只核对渲染名单内的文件存在且结构合法，不按目录计数。
-    while IFS= read -r installed_name || [ -n "$installed_name" ]; do
-        [ -n "$installed_name" ] || continue
-        if [ ! -f "$client_home/$roles_dir_name/$installed_name" ]; then
-            die "Managed agent file missing: $client_home/$roles_dir_name/$installed_name"
-        fi
-        assert_agent_file "$client_home/$roles_dir_name/$installed_name" || die "Invalid agent profile: $installed_name"
-    done < "$render_dir/names.txt"
-elif [ "$roles_install" = directory ]; then
+if [ "$roles_install" = directory ]; then
     assert_toml_structure "$client_home/agents/ai-vibecode-superpower" "$role_count"
 fi
 if [ -s "$render_dir/ignored.txt" ]; then
@@ -1859,14 +1957,18 @@ if [ -s "$render_dir/ignored.txt" ]; then
         printf '%s\n' "Warning: Preset field not consumed: $ignored_note" >&2
     done < "$render_dir/ignored.txt"
 fi
+variant_labels_note=
+if [ -s "$render_dir/variant-labels.txt" ]; then
+    variant_labels_note=$(LC_ALL=C awk 'BEGIN { first = 1 } { if (!first) printf ", "; printf "%s", $0; first = 0 }' "$render_dir/variant-labels.txt")
+    variant_labels_note=" (provider variants: $variant_labels_note)"
+fi
 completed=1
 printf '%s\n' "$client_label configuration installed in: $client_home"
 if [ "$roles_install" = none ]; then
-    printf '%s\n' 'Standalone skills installed.' 'Restart '"$client_label"' to load the new configuration and skills.'
+    printf '%s\n' 'Standalone skills installed.' "Restart $client_label to load the new configuration and skills."
 else
-    printf '%s\n' "Preset '$preset_display_name' rendered $role_count roles." 'Standalone skills and managed agent roles installed.' "Restart $client_label to load the new configuration and skills."
+    printf '%s\n' "Preset '$preset_display_name' rendered $role_count roles.${variant_labels_note}" 'Standalone skills and managed agent roles installed.' "Restart $client_label to load the new configuration and skills."
 fi
-if [ "$client" = zcode ]; then printf '%s\n' 'Unmanaged ZCode state (cli/, v2/, plugins, other skills and agents) was not modified.'; fi
 if [ "$client" = dsh ]; then
     printf '%s\n' 'Unmanaged DSH state (settings.yaml, profiles, cli/, plugins and other skills) was not modified.'
     dsh_probe_model_tiers

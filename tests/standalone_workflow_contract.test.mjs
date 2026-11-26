@@ -13,16 +13,12 @@ const baseAgents = path.join(repository, 'shared', 'global-instructions.md');
 const skillBase = path.join(repository, 'shared', 'skills', 'orchestrate-model-workflow', 'SKILL.md');
 const skillInterface = path.join(repository, 'codex-global-config', 'skill-assets', 'orchestrate-model-workflow', 'agents', 'openai.yaml');
 const presetsRoot = path.join(repository, 'shared', 'roles', 'presets');
+const sharedBodiesRoot = path.join(repository, 'shared', 'roles', 'bodies');
 const presetManifest = path.join(repository, 'shared', 'roles', 'presets.sha256');
 const presetGptRoles = path.join(presetsRoot, 'gpt', 'roles');
 const posixInstaller = path.join(repository, 'install.sh');
 const powerInstaller = path.join(repository, 'install.ps1');
 const ripgrepDoc = path.join(repository, 'shared', 'docs', 'system', 'rg.md');
-const zcodeDocsReadme = path.join(repository, 'zcode-global-config', 'docs', 'README.md');
-const zcodePosixInstaller = path.join(repository, 'install.sh');
-const zcodeRoleNames = [
-  'glm_5.3_flash_low', 'glm_5.3_flash_high', 'glm_5.3_flash_max', 'glm_5.4_high', 'glm_5.4_max'
-];
 const bracketedTables = [
   '[hooks.state."browser@openai-bundled:plugin.json#hooks[0]:stop:0:0"]',
   'enabled = true',
@@ -250,13 +246,13 @@ test('terra write tiers delegate simple writes to the luna_max leaf executor', a
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
   const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 23);
+  assert.equal(lines.length, 14);
   const entries = new Map(lines.map((line) => {
     const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
     assert.ok(match, `invalid preset manifest line: ${line}`);
     return [match[2], match[1]];
   }));
-  for (const preset of ['glm', 'gpt', 'ds']) {
+  for (const preset of ['gpt']) {
     const presetFile = path.join(presetsRoot, preset, 'preset.toml');
     assert.equal(entries.get(`${preset}/preset.toml`), normalizedHash(await readFile(presetFile)), `preset manifest hash mismatch: ${preset}/preset.toml`);
     const roleDir = path.join(presetsRoot, preset, 'roles');
@@ -267,7 +263,77 @@ test('the preset manifest covers every source file of all built-in presets', asy
   }
 });
 
-test('all twelve gpt preset roles carry model routing fields', async () => {
+test('shared role bodies match every generated preset copy', async () => {
+  const targetText = (await readFile(path.join(sharedBodiesRoot, 'targets.txt'), 'utf8')).trim();
+  assert.ok(targetText, 'shared body targets must not be empty');
+  const targets = targetText.split(/\r?\n/);
+  for (const target of targets) {
+    const source = await readFile(path.join(sharedBodiesRoot, path.basename(target)), 'utf8');
+    const copy = await readFile(path.join(presetsRoot, ...target.split('/')), 'utf8');
+    assert.equal(copy.replaceAll('\r\n', '\n'), source.replaceAll('\r\n', '\n'), `stale shared body: ${target}`);
+  }
+});
+
+async function checkRoleBodySynchronization(installer, args) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'role-body-sync-'));
+  const fixture = await realpath(root);
+  try {
+    const bodies = path.join(fixture, 'shared', 'roles', 'bodies');
+    const presets = path.join(fixture, 'shared', 'roles', 'presets');
+    await mkdir(bodies, { recursive: true });
+    const targets = ['alpha/roles/shared.md', 'beta/roles/shared.md'];
+    await writeFile(path.join(bodies, 'targets.txt'), targets.join('\n') + '\n');
+    await writeFile(path.join(bodies, 'shared.md'), 'updated shared role\n');
+    for (const preset of ['alpha', 'beta']) {
+      await mkdir(path.join(presets, preset, 'roles'), { recursive: true });
+      await writeFile(path.join(presets, preset, 'preset.toml'), `description = "${preset}"\n`);
+      await writeFile(path.join(presets, preset, 'roles', 'other.md'), `unchanged ${preset}\n`);
+    }
+    for (const target of targets.slice(1)) {
+      await writeFile(path.join(presets, ...target.split('/')), 'old body\n');
+    }
+    const fixtureInstaller = path.join(fixture, path.basename(installer));
+    await cp(installer, fixtureInstaller);
+    const runUpdate = async () => {
+      const updateFlag = installer === posixInstaller ? '--update-role-manifest' : '-UpdateRoleManifest';
+      const commandArgs = [...args.slice(1), fixtureInstaller, updateFlag];
+      const result = await runResult(args[0], commandArgs, { cwd: fixture });
+      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
+    };
+    await runUpdate();
+    const manifestPath = path.join(fixture, 'shared', 'roles', 'presets.sha256');
+    const firstManifest = await readFile(manifestPath, 'utf8');
+    const entries = new Map(firstManifest.trim().split(/\r?\n/).map((line) => {
+      const match = line.match(/^([0-9a-f]{64})  (.+)$/);
+      assert.ok(match, `invalid manifest line: ${line}`);
+      return [match[2], match[1]];
+    }));
+    for (const target of targets) {
+      const actual = await readFile(path.join(presets, ...target.split('/')));
+      assert.deepEqual(actual, await readFile(path.join(bodies, path.basename(target))), target);
+      assert.equal(entries.get(target), normalizedHash(actual), `manifest mismatch: ${target}`);
+    }
+    for (const preset of ['alpha', 'beta']) {
+      assert.equal(await readFile(path.join(presets, preset, 'roles', 'other.md'), 'utf8'), `unchanged ${preset}\n`);
+    }
+    await runUpdate();
+    assert.equal(await readFile(manifestPath, 'utf8'), firstManifest);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test('POSIX manifest maintenance synchronizes shared role bodies', async (t) => {
+  const shell = await findPosixShell();
+  if (!shell) return t.skip('POSIX shell is unavailable');
+  await checkRoleBodySynchronization(posixInstaller, [shell]);
+});
+
+test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: process.platform !== 'win32' }, async () => {
+  await checkRoleBodySynchronization(powerInstaller, ['pwsh.exe', '-NoLogo', '-NoProfile', '-File']);
+});
+
+test('all thirteen gpt preset roles carry model routing fields', async () => {
   const expectedAllocation = {
     luna_medium: { model: 'gpt-6-luna', nativeEffort: 'medium' },
     luna_high: { model: 'gpt-6-luna', effort: 'deep' },
@@ -280,17 +346,18 @@ test('all twelve gpt preset roles carry model routing fields', async () => {
     sol_xhigh: { model: 'gpt-6.2-sol', nativeEffort: 'xhigh' },
     astra_high: { model: 'gpt-6.2-astra', effort: 'deep' },
     astra_xhigh: { model: 'gpt-6.2-astra', nativeEffort: 'xhigh' },
-    astra_max: { model: 'gpt-6.2-astra', effort: 'max' }
+    astra_max: { model: 'gpt-6.2-astra', effort: 'max' },
+    design_high: { model: 'gpt-6.2-sol', effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_high' }
   };
   const text = await readFile(path.join(presetsRoot, 'gpt', 'preset.toml'), 'utf8');
   const blocks = text.split(/\[\[codex\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 12);
+  assert.equal(blocks.length, 13);
   const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
   for (const [id, expected] of Object.entries(expectedAllocation)) {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
     assert.ok(block, `missing gpt preset role: ${id}`);
     const tier = id.slice(id.lastIndexOf('_') + 1);
-    const expectedName = `${expected.model.replaceAll('-', '_')}_${tier}`;
+    const expectedName = expected.name ?? `${expected.model.replaceAll('-', '_')}_${tier}`;
     assert.equal(field(block, 'name'), expectedName, `name mismatch: ${id}`);
     assert.ok(field(block, 'description'), `description missing: ${id}`);
     assert.equal(field(block, 'model'), expected.model, `model mismatch: ${id}`);
@@ -373,6 +440,17 @@ test('workflow preserves safe work and discloses missing review when no subagent
   assert.match(recovery, /独立验收未列为必需项[^。]*其余验收条件均满足[^。]*自查证据[^。]*限制[^。]*交付结果/);
 });
 
+test('workflow routes role variants by the current provider model', async () => {
+  const text = await readFile(skillBase, 'utf8');
+  const selection = markdownSection(text, '角色选择');
+  const recovery = markdownSection(text, '错误与恢复');
+  assert.match(selection, /角色清单行带有 `model: <providerId>\/<modelId>` 标注时/);
+  assert.match(selection, /只选择标注与当前模型完全一致的变体/);
+  assert.match(selection, /没有该标注的清单行不适用本规则/);
+  assert.doesNotMatch(selection, /You are powered by/);
+  assert.match(recovery, /仅在角色清单带 `model:` 标注时/);
+});
+
 test('workflow checks authorization before selecting protected execution', async () => {
   const text = await readFile(skillBase, 'utf8');
   const work = workflowStage(text, 'Work');
@@ -386,90 +464,65 @@ test('workflow checks authorization before selecting protected execution', async
   }
 });
 
-test('glm preset keeps five roles with model routing and cross references', async () => {
-  const presetText = await readFile(path.join(presetsRoot, 'glm', 'preset.toml'), 'utf8');
-  assert.match(presetText, /\[zcode\]\nmodel = "local:glm_flash"/);
-  const expectedAllocation = {
-    flash_low: { name: 'glm_5.3_flash_low', model: null, effort: 'basic', readonly: true },
-    flash_high: { name: 'glm_5.3_flash_high', model: null, effort: 'deep', readonly: true },
-    flash_max: { name: 'glm_5.3_flash_max', model: null, effort: 'max', readonly: false },
-    review_high: { name: 'glm_5.4_high', model: 'local:glm_main', effort: 'deep', readonly: true },
-    review_max: { name: 'glm_5.4_max', model: 'local:glm_main', effort: 'max', readonly: true }
-  };
-  const blocks = presetText.split(/\[\[zcode\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 5);
-  const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
-  for (const [id, expected] of Object.entries(expectedAllocation)) {
-    const block = blocks.find((candidate) => field(candidate, 'id') === id);
-    assert.ok(block, `missing glm preset role: ${id}`);
-    assert.equal(field(block, 'name'), expected.name, `name mismatch: ${id}`);
-    assert.ok(field(block, 'description'), `description missing: ${id}`);
-    if (expected.model === null) assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
-    else assert.equal(field(block, 'model'), expected.model, `model mismatch: ${id}`);
-    assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
-    assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
-    assert.doesNotMatch(block, /^thoughtLevel = /m, `native effort must be absent: ${id}`);
+test('workflow review checks restraint, impact, proportion and companion changes', async () => {
+  const text = await readFile(skillBase, 'utf8');
+  const plan = workflowStage(text, 'Plan');
+  const critique = workflowStage(text, 'Critique');
+  assert.match(plan, /变更边界[^。]*不得改变的行为[^。]*既有实现[^。]*调用方/);
+  assert.match(critique, /派发时随任务附上清单和 Plan 的变更边界/);
+  for (const required of [
+    '只做该做的',
+    '没伤到其他',
+    '做法相称',
+    '配套已同步',
+    '修复类任务另答',
+    '需求未要求改变的既有行为默认有存在理由',
+    '经过被改代码的既有功能有验证证据'
+  ]) {
+    assert.ok(critique.includes(required), `review checklist must state: ${required}`);
   }
-  const lowBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'flash_low.md'), 'utf8');
-  assert.match(lowBody, /建议升级到 `\{\{role:flash_high\}\}` 取证/);
-  const reviewHighBody = await readFile(path.join(presetsRoot, 'glm', 'roles', 'review_high.md'), 'utf8');
-  assert.match(reviewHighBody, /升级到 `\{\{role:review_max\}\}` 复审/);
+  assert.match(critique, /仅凭"可以写得更好"不构成发现[^。]*不得借复审要求需求未要的设计、抽象或防御/);
+  assert.match(critique, /判定为 blocker[^。]*越界改动改变了既有行为[^。]*跳过既有测试[^。]*没有验证证据[^。]*配套文档或契约[^。]*带入回归/);
+  assert.match(critique, /越界但未改变既有行为的改动[^。]*不阻塞交付[^。]*裁决项[^。]*不自行放行或打回/);
 });
 
-test('ds preset keeps three roles on a single model with max carrying review duty', async () => {
-  const presetText = await readFile(path.join(presetsRoot, 'ds', 'preset.toml'), 'utf8');
-  assert.match(presetText, /\[zcode\]\nmodel = "local:ds_flash"/);
-  const expectedAllocation = {
-    flash_low: { name: 'ds_4.1_flash_low', effort: 'basic', readonly: true },
-    flash_high: { name: 'ds_4.1_flash_high', effort: 'deep', readonly: true },
-    flash_max: { name: 'ds_4.1_flash_max', effort: 'max', readonly: false }
-  };
-  const zcodeSection = presetText;
-  const blocks = zcodeSection.split(/\[\[zcode\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 3);
-  const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
-  for (const [id, expected] of Object.entries(expectedAllocation)) {
-    const block = blocks.find((candidate) => field(candidate, 'id') === id);
-    assert.ok(block, `missing ds preset role: ${id}`);
-    assert.equal(field(block, 'name'), expected.name, `name mismatch: ${id}`);
-    assert.ok(field(block, 'description'), `description missing: ${id}`);
-    assert.equal(field(block, 'model'), undefined, `model must be inherited from host default: ${id}`);
-    assert.equal(field(block, 'effort'), expected.effort, `effort mismatch: ${id}`);
-    assert.match(block, new RegExp(`^readonly = ${expected.readonly}$`, 'm'), `readonly mismatch: ${id}`);
-  }
-  assert.match(field(blocks.find((c) => field(c, 'id') === 'flash_max'), 'skill_desc'), /复审时派发全新实例/);
-  const lowBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_low.md'), 'utf8');
-  assert.match(lowBody, /升级到 `\{\{role:flash_high\}\}` 取证/);
-  const highBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_high.md'), 'utf8');
-  assert.match(highBody, /派发 `\{\{role:flash_max\}\}` 或主代理自行处理/);
-  const maxBody = await readFile(path.join(presetsRoot, 'ds', 'roles', 'flash_max.md'), 'utf8');
-  assert.match(maxBody, /承担复审或终审时：始终只读/);
-  assert.match(maxBody, /复审派发必须是全新实例，不得引用或信任写入实例的自述/);
-});
-
-test('shared base and zcode sources do not leak codex placeholders or model ids', async () => {
-  const glmFiles = [baseAgents, zcodeDocsReadme, skillBase];
-  const glmDir = path.join(presetsRoot, 'glm');
-  for (const file of (await readdir(glmDir, { recursive: true })).filter((name) => /\.(md|toml)$/.test(name))) {
-    glmFiles.push(path.join(glmDir, file));
-  }
-  for (const file of glmFiles) {
-    const text = await readFile(file, 'utf8');
-    assert.doesNotMatch(text, /CODEX_HOME|gpt-5\.6|avsp_/, `codex leakage in: ${file}`);
+test('every review role answers the checklist attached to the dispatch', async () => {
+  const reviewRoles = [
+    ['gpt', 'sol_high'],
+    ['gpt', 'sol_xhigh'],
+    ['gpt', 'astra_high'],
+    ['gpt', 'astra_max']
+  ];
+  for (const [preset, id] of reviewRoles) {
+    const body = await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8');
+    assert.match(body, /复审时逐项回答派发任务附带的审查清单[^。]*清单未附时先请求补充/, `${preset}/${id} must answer the dispatched checklist`);
   }
 });
 
-test('merged installer sources register the zcode client with transactional state', async () => {
-  const text = await readFile(zcodePosixInstaller, 'utf8');
-  assert.match(text, /client_label=ZCode/);
-  assert.match(text, /home_env=ZCODE_HOME/);
-  assert.match(text, /default_home=\.zcode/);
-  assert.match(text, /placeholder=ZCODE_HOME/);
-  assert.match(text, /client_label=Codex/);
-  assert.match(text, /placeholder=CODEX_HOME/);
-  assert.match(text, /sed "s\|<\$\{placeholder\}>\|\$escaped_home\|g;/);
-  assert.match(text, /mark_state backed-up/);
-  assert.match(text, /mark_state install-started/);
+test('design roles inherit the full toolset, share one body and the workflow routes interface changes to them', async () => {
+  const body = (await readFile(path.join(sharedBodiesRoot, 'design_high.md'), 'utf8')).replaceAll('\r\n', '\n');
+  for (const preset of ['gpt']) {
+    const presetText = await readFile(path.join(presetsRoot, preset, 'preset.toml'), 'utf8');
+    const blocks = presetText.split(/\[\[(?:zcode|codex)\.role\]\]/).slice(1);
+    const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
+    const block = blocks.find((candidate) => field(candidate, 'id') === 'design_high');
+    assert.ok(block, `missing design role: ${preset}`);
+    assert.equal(field(block, 'effort'), 'deep', `design role effort mismatch: ${preset}`);
+    assert.match(block, /^readonly = false$/m, `design role must inherit the host toolset: ${preset}`);
+    assert.doesNotMatch(block, /^tools = /m, `design role must not narrow its tools: ${preset}`);
+    assert.match(field(block, 'skill_desc'), /界面渲染有新增或改动时使用，不参与通用取证、复审与写入的回退/, `design role route mismatch: ${preset}`);
+    assert.equal((await readFile(path.join(presetsRoot, preset, 'roles', 'design_high.md'), 'utf8')).replaceAll('\r\n', '\n'), body, `stale design body: ${preset}`);
+  }
+  for (const required of ['冷看', '任务走查', '清单走查', '没有截图时', 'Unverified', '不编辑项目文件']) {
+    assert.ok(body.includes(required), `design role must state: ${required}`);
+  }
+  assert.ok(body.indexOf('冷看') < body.indexOf('任务走查') && body.indexOf('任务走查') < body.indexOf('清单走查'),
+    'design review must run cold look, task walkthrough, then checklist in order');
+  const skill = await readFile(skillBase, 'utf8');
+  assert.match(workflowStage(skill, 'Plan'), /界面渲染有新增或改动时[^。]*承担界面设计定案职责的角色/);
+  assert.match(workflowStage(skill, 'Critique'), /界面渲染有新增或改动时[^。]*承担设计复审职责的角色[^。]*截图/);
+  assert.match(workflowStage(skill, 'Critique'), /派发时说明走查环境与可操作的数据范围/, 'design review dispatch must state the walkthrough environment');
+  assert.match(workflowStage(skill, 'Critique'), /设计复审也不替代通用复审/, 'design review must not replace the general review');
 });
 
 test('PowerShell installer has no compatibility or legacy-removal surface', async () => {
@@ -536,16 +589,9 @@ test('test strategy skill references resolve and installers register it', async 
     assert.doesNotMatch(content, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/, `reference must stay host-agnostic: ${ref}`);
   }
   const posixText = await readFile(posixInstaller, 'utf8');
-  assert.equal((posixText.match(/test-strategy:shared/g) ?? []).length, 3, 'all install.sh client profiles must register test-strategy');
+  assert.equal((posixText.match(/test-strategy:shared/g) ?? []).length, 2, 'both install.sh client profiles must register test-strategy');
   const powerText = await readFile(powerInstaller, 'utf8');
-  assert.equal((powerText.match(/Name = 'test-strategy'/g) ?? []).length, 3, 'all install.ps1 client profiles must register test-strategy');
-  assert.match(text, /项目 `AGENTS\.md`、`TESTING\.md` 或 CI/);
-  assert.match(text, /全量测试须由用户单独明确安排/);
-  const selection = await readFile(path.join(skillDir, 'references', 'selection-and-commands.md'), 'utf8');
-  assert.match(selection, /选择规则以 \[SKILL\.md\]\(\.\.\/SKILL\.md\) 为准/);
-  const performance = await readFile(path.join(skillDir, 'references', 'performance-tests.md'), 'utf8');
-  assert.match(performance, /## 触发前提/);
-  assert.match(performance, /共享 runner 只记录趋势/);
+  assert.equal((powerText.match(/Name = 'test-strategy'/g) ?? []).length, 2, 'both install.ps1 client profiles must register test-strategy');
 });
 
 test('security audit skill is guidance-first, attacker-oriented, and evidence-gated', async () => {
@@ -583,9 +629,9 @@ test('security audit skill is guidance-first, attacker-oriented, and evidence-ga
   assert.match(sweep, /连续两轮/);
   assert.match(sweep, /deep-dive-review[^\n]*只读、只出报告[^\n]*不沿用其自主修复语义/);
   const posixText = await readFile(posixInstaller, 'utf8');
-  assert.equal((posixText.match(/security-audit:shared/g) ?? []).length, 3, 'all install.sh client profiles must register security-audit');
+  assert.equal((posixText.match(/security-audit:shared/g) ?? []).length, 2, 'both install.sh client profiles must register security-audit');
   const powerText = await readFile(powerInstaller, 'utf8');
-  assert.equal((powerText.match(/Name = 'security-audit'/g) ?? []).length, 3, 'all install.ps1 client profiles must register security-audit');
+  assert.equal((powerText.match(/Name = 'security-audit'/g) ?? []).length, 2, 'both install.ps1 client profiles must register security-audit');
   const asset = await readFile(path.join(repository, 'codex-global-config', 'skill-assets', 'security-audit', 'agents', 'openai.yaml'), 'utf8');
   assert.match(asset, /display_name:/);
   assert.match(asset, /default_prompt:.*\$security-audit/);
@@ -650,8 +696,11 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     );
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml')).sort();
-    assert.equal(roleFiles.length, 12);
+    assert.equal(roleFiles.length, 13);
     assert.match(await readFile(path.join(roleDir, 'gpt_6.1_terra_high.toml'), 'utf8'), /^name = "gpt_6\.1_terra_high"$/m);
+    const designRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_high.toml'), 'utf8');
+    assert.match(designRole, /^sandbox_mode = "danger-full-access"$/m);
+    assert.match(designRole, /^model_reasoning_effort = "high"$/m);
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
@@ -675,116 +724,6 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
   }
 });
 
-test('PowerShell installer removes stale managed agents when switching presets', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'preset-switch-'));
-  const zcodeHome = path.join(root, 'home');
-  const profileHome = path.join(root, 'profile');
-  try {
-    await seedModelBindings(profileHome);
-    const env = { ...process.env, USERPROFILE: profileHome, ZCODE_HOME: zcodeHome };
-    assert.equal((await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'], { env })).code, 0);
-    await writeFile(path.join(zcodeHome, 'agents', 'custom.md'), 'user custom agent\n');
-    assert.equal((await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'glm'], { env })).code, 0);
-    const names = (await readdir(path.join(zcodeHome, 'agents'))).sort();
-    assert.ok(!names.some((name) => name.startsWith('ds_4.1_flash_')), `stale ds agents must be removed: ${names}`);
-    for (const role of zcodeRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
-    assert.ok(names.includes('custom.md'), 'user agent must survive preset switch');
-    assert.ok(names.includes('.ai-vibecode-superpower.managed'), 'managed list must be installed');
-    const managed = await readFile(path.join(zcodeHome, 'agents', '.ai-vibecode-superpower.managed'), 'utf8');
-    assert.deepEqual(managed.trim().split('\n'), [...zcodeRoleNames].sort().map((role) => `${role}.md`));
-    const backups = (await readdir(path.join(zcodeHome, 'backups'), { recursive: true })).map((entry) => entry.split(/[\\/]/).pop());
-    assert.ok(backups.includes('ds_4.1_flash_low.md'), 'stale ds agents must be backed up');
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX installer removes stale managed agents when switching presets', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.zcode-posix-switch-'));
-  const zcodeHome = path.join(root, 'home');
-  const profileHome = path.join(root, 'profile');
-  try {
-    await seedModelBindings(profileHome);
-    const base = { cwd: repository, env: { ...process.env, HOME: profileHome, ZCODE_HOME: posixHome(zcodeHome) } };
-    assert.equal((await runResult(shell, ['install.sh', 'zcode', 'ds'], base)).code, 0);
-    await writeFile(path.join(zcodeHome, 'agents', 'custom.md'), 'user custom agent\n');
-    await seedZcodeSkills(zcodeHome);
-    assert.equal((await runResult(shell, ['install.sh', 'zcode', 'glm'], base)).code, 0);
-    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
-    await assertZcodeSkillsPreserved(zcodeHome);
-    const names = (await readdir(path.join(zcodeHome, 'agents'))).sort();
-    assert.ok(!names.some((name) => name.startsWith('ds_4.1_flash_')), `stale ds agents must be removed: ${names}`);
-    for (const role of zcodeRoleNames) assert.ok(names.includes(`${role}.md`), `missing glm agent: ${role}`);
-    assert.ok(names.includes('custom.md'), 'user agent must survive preset switch');
-    assert.ok(names.includes('.ai-vibecode-superpower.managed'), 'managed list must be installed');
-    const managed = await readFile(path.join(zcodeHome, 'agents', '.ai-vibecode-superpower.managed'), 'utf8');
-    assert.deepEqual(managed.trim().split('\n'), [...zcodeRoleNames].sort().map((role) => `${role}.md`));
-    const backups = (await readdir(path.join(zcodeHome, 'backups'), { recursive: true })).map((entry) => entry.split(/[\\/]/).pop());
-    assert.ok(backups.includes('ds_4.1_flash_low.md'), 'stale ds agents must be backed up');
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX dsh installer installs shared skills without rendering any role files', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.dsh-posix-contract-'));
-  const fakeBin = path.join(root, 'bin');
-  const dshHome = path.join(root, '.dsh');
-  const patchPath = path.join(dshHome, 'profiles', 'web', 'cordis.patch.yml');
-  try {
-    await mkdir(fakeBin, { recursive: true });
-    await writeFile(path.join(fakeBin, 'dsh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    await mkdir(path.dirname(patchPath), { recursive: true });
-    const patch = [
-      '- id: llm-pi-ai',
-      '  config:',
-      '    providers:',
-      '      duocai-deepseek:',
-      '        models:',
-      '          - id: deepseek-v4.1-flash',
-      '            reasoningEfforts: { off: null, low: low, high: high, max: max }',
-      ''
-    ].join('\n');
-    await writeFile(patchPath, patch);
-    const result = await runResult(shell, ['install.sh', 'dsh'], {
-      cwd: repository,
-      env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`, DSH_HOME: posixHome(dshHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const output = `${result.stdout}\n${result.stderr}`;
-    assert.match(output, /Standalone skills installed/);
-    assert.match(output, /Found deepseek-v4\.1-flash with reasoningEfforts/);
-    assert.match(output, /duocai-deepseek/);
-
-    assert.equal(await readFile(path.join(dshHome, 'agents'), 'utf8').then(() => true, () => false), false);
-    const skillText = await readFile(path.join(dshHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-    assert.match(skillText, /dsh 不安装角色文件/);
-    assert.match(skillText, /子代理分发最多 1 层/);
-    assert.doesNotMatch(skillText, /<!-- preset-roles -->/);
-    assert.doesNotMatch(skillText, /<DSH_HOME>|<GLOBAL_HOME>/);
-    assert.equal(await readFile(patchPath, 'utf8'), patch);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('installers register the dsh client alongside the upstream codex and zcode clients', async () => {
-  const sh = await readFile(posixInstaller, 'utf8');
-  for (const pattern of [
-    'client=dsh', 'client=all', 'role_kind=none', 'roles_install=none', 'dsh_probe_model_tiers',
-    "client_label=dsh", 'DSH_HOME'
-  ]) assert.ok(sh.includes(pattern), `install.sh missing: ${pattern}`);
-  assert.ok(!sh.includes('opencode'), 'install.sh must not keep opencode support');
-  const ps = await readFile(powerInstaller, 'utf8');
-  for (const pattern of [
-    'dsh = @{', "RolesInstall = 'none'", 'Checking model tier declarations', 'DSH_HOME'
-  ]) assert.ok(ps.includes(pattern), `install.ps1 missing: ${pattern}`);
-  assert.ok(!ps.includes('opencode'), 'install.ps1 must not keep opencode support');
-});
 test('PowerShell installer rejects unsafe non-bare TOML keys', { skip: process.platform !== 'win32' }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'codex-powershell-unsafe-toml-'));
   const codexHome = path.join(root, 'nested', '.codex');
@@ -1022,545 +961,6 @@ test('installer sources statically enforce target boundaries and transactional s
   assert.match(text, /assert_directory_container "\$client_home\/backups"/);
 });
 
-test('PowerShell zcode installer composes shared and zcode sources and leaves unmanaged state untouched', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'zcode-powershell-contract-'));
-  const zcodeHome = path.join(root, 'missing', 'nested', '.zcode');
-  const profileHome = path.join(root, 'profile');
-  try {
-    await seedModelBindings(profileHome);
-    await mkdir(zcodeHome, { recursive: true });
-    await mkdir(path.join(zcodeHome, 'cli'), { recursive: true });
-    await writeFile(path.join(zcodeHome, 'cli', 'config.json'), '{"keep":"me"}\n');
-    await seedZcodeSkills(zcodeHome);
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'glm'], {
-      env: { ...process.env, USERPROFILE: profileHome, ZCODE_HOME: zcodeHome },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agents = await readFile(path.join(zcodeHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<ZCODE_HOME>|\$ZCODE_HOME/);
-    assert.doesNotMatch(agents, /CODEX_HOME/);
-    assert.doesNotMatch(agents, /GLOBAL_HOME/);
-    assert.doesNotMatch(agents, /\{\{|<!-- @/);
-    assert.match(agents, /orchestrate-model-workflow/);
-    assert.match(agents, /zcode-powershell-contract-/i);
-    const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-    assert.match(installedSkill, /^---\r?\nname: orchestrate-model-workflow\r?\n/);
-    assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
-    assert.doesNotMatch(installedSkill, /<!-- preset-roles -->/);
-    assert.doesNotMatch(installedSkill, /<ZCODE_HOME>/);
-    assert.doesNotMatch(installedSkill, /CODEX_HOME/);
-    assert.doesNotMatch(installedSkill, /<!-- @/);
-    assert.doesNotMatch(installedSkill, /\{\{/);
-    assert.match(installedSkill, /宿主负责子代理/);
-    assert.match(installedSkill, /承担写入职责的角色/);
-    assert.match(installedSkill, /承担审核职责的角色/);
-    assert.equal(
-      await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
-      false,
-      'zcode install must not ship codex skill assets'
-    );
-    const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
-    for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
-    assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 5);
-    const glmModels = {
-      'glm_5.3_flash_low': testModelBindings.glm_flash,
-      'glm_5.3_flash_high': testModelBindings.glm_flash,
-      'glm_5.3_flash_max': testModelBindings.glm_flash,
-      'glm_5.4_high': testModelBindings.glm_main,
-      'glm_5.4_max': testModelBindings.glm_main,
-    };
-    for (const [role, expected] of Object.entries(glmModels)) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
-    }
-    const docsReadme = await readFile(path.join(zcodeHome, 'docs', 'README.md'), 'utf8');
-    assert.match(docsReadme, /ZCode 全局参考文档/);
-    const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
-    for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
-      assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
-    }
-    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
-    await assertZcodeSkillsPreserved(zcodeHome);
-    const cliConfig = await readFile(path.join(zcodeHome, 'cli', 'config.json'), 'utf8');
-    assert.match(cliConfig, /"keep": ?"me"/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer deploys a fresh home without codex configuration', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.zcode-posix-contract-'));
-  const zcodeHome = path.join(root, 'missing', 'nested', '.zcode');
-  const profileHome = path.join(root, 'profile');
-  try {
-    await seedModelBindings(profileHome);
-    const result = await runResult(shell, ['install.sh', 'zcode', 'glm'], {
-      cwd: repository,
-      env: { ...process.env, HOME: profileHome, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const agents = await readFile(path.join(zcodeHome, 'AGENTS.md'), 'utf8');
-    assert.doesNotMatch(agents, /<ZCODE_HOME>|\$ZCODE_HOME/);
-    assert.doesNotMatch(agents, /CODEX_HOME/);
-    assert.doesNotMatch(agents, /GLOBAL_HOME/);
-    assert.doesNotMatch(agents, /\{\{|<!-- @/);
-    assert.match(agents, /orchestrate-model-workflow/);
-    const installedSkill = await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'SKILL.md'), 'utf8');
-    assert.match(installedSkill, /^---\nname: orchestrate-model-workflow\n/);
-    assert.match(installedSkill, /- `glm_5\.3_flash_low`：只读常规取证与实施后预审。/);
-    assert.doesNotMatch(installedSkill, /<!-- preset-roles -->/);
-    assert.doesNotMatch(installedSkill, /<ZCODE_HOME>/);
-    assert.doesNotMatch(installedSkill, /CODEX_HOME/);
-    assert.doesNotMatch(installedSkill, /<!-- @/);
-    assert.doesNotMatch(installedSkill, /\{\{/);
-    assert.match(installedSkill, /宿主负责子代理/);
-    assert.match(installedSkill, /承担写入职责的角色/);
-    assert.match(installedSkill, /承担审核职责的角色/);
-    assert.equal(
-      await readFile(path.join(zcodeHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
-      false,
-      'zcode install must not ship codex skill assets'
-    );
-    await assertSharedSkillsDeployed(path.join(zcodeHome, 'skills'), 'zcode');
-    const agentFiles = (await readdir(path.join(zcodeHome, 'agents'))).filter((name) => name.endsWith('.md'));
-    for (const role of zcodeRoleNames) assert.ok(agentFiles.includes(`${role}.md`), `missing flat agent: ${role}.md`);
-    assert.equal(agentFiles.filter((name) => zcodeRoleNames.includes(name.slice(0, -3))).length, 5);
-    const glmModels = {
-      'glm_5.3_flash_low': testModelBindings.glm_flash,
-      'glm_5.3_flash_high': testModelBindings.glm_flash,
-      'glm_5.3_flash_max': testModelBindings.glm_flash,
-      'glm_5.4_high': testModelBindings.glm_main,
-      'glm_5.4_max': testModelBindings.glm_main,
-    };
-    for (const [role, expected] of Object.entries(glmModels)) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
-    }
-    const systemDocs = await readdir(path.join(zcodeHome, 'docs', 'system'));
-    for (const expected of ['README.md', 'windows.md', 'rg.md', 'ssh.md', 'linux.md', 'macos.md', '跨系统操作示例.md']) {
-      assert.ok(systemDocs.includes(expected), `missing shared system doc: ${expected}`);
-    }
-    assert.equal(await readFile(path.join(zcodeHome, 'config.toml'), 'utf8').then(() => true, () => false), false);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-for (const platform of ['POSIX', 'PowerShell']) {
-  const isPowerShell = platform === 'PowerShell';
-  const skip = isPowerShell && process.platform !== 'win32';
-
-  async function runLocalPreset(shell, presetDir, home, zcodeHome, env = {}) {
-    if (isPowerShell) {
-      return runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', presetDir], {
-        cwd: repository,
-        env: { ...process.env, ...env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
-      });
-    }
-    return runResult(shell, ['install.sh', 'zcode', posixHome(presetDir)], {
-      cwd: repository,
-      env: { ...process.env, ...env, HOME: posixHome(home), ZCODE_HOME: posixHome(zcodeHome) },
-    });
-  }
-
-  test(`${platform} installer rejects newlines in local model references`, { skip }, async (t) => {
-    const shell = isPowerShell ? null : await findPosixShell();
-    if (!isPowerShell && !shell) return t.skip('POSIX shell is unavailable');
-    const root = await mkdtemp(path.join(repository, '.binding-reference-'));
-    const home = path.join(root, 'home');
-    const presetDir = path.join(root, 'preset');
-    const zcodeHome = path.join(root, 'target');
-    try {
-      await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-      await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-      await seedModelBindings(home, { key: 'provider/model' });
-      for (const [where, reference] of [
-        ['host', 'local:key\\n'], ['host', 'local:ke\\ny'],
-        ['role', 'local:key\\n'], ['role', 'local:ke\\ny'],
-      ]) {
-        const hostModel = where === 'host' ? reference : 'local:key';
-        const roleModel = where === 'role' ? `model = "${reference}"\n` : '';
-        const preset = `description = "test"\n[zcode]\nmodel = "${hostModel}"\n[[zcode.role]]\nid = "worker"\nname = "worker"\ndescription = "worker"\neffort = "basic"\n${roleModel}`;
-        await writeFile(path.join(presetDir, 'preset.toml'), preset);
-        const result = await runLocalPreset(shell, presetDir, home, zcodeHome);
-        assert.notEqual(result.code, 0, `${where} ${reference}: ${result.stdout}`);
-        assert.match(result.stdout + '\n' + result.stderr, /Invalid local model reference/);
-        await assert.rejects(readdir(zcodeHome), { code: 'ENOENT' });
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  test(`${platform} installer validates Unicode whitespace in zcode bindings`, { skip }, async (t) => {
-    const shell = isPowerShell ? null : await findPosixShell();
-    if (!isPowerShell && !shell) return t.skip('POSIX shell is unavailable');
-    const root = await mkdtemp(path.join(repository, '.binding-whitespace-'));
-    const home = path.join(root, 'home');
-    const presetDir = path.join(root, 'preset');
-    const zcodeHome = path.join(root, 'target');
-    try {
-      await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-      await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-      await writeFile(path.join(presetDir, 'preset.toml'), 'description = "test"\n[zcode]\nmodel = "local:key"\n[[zcode.role]]\nid = "worker"\nname = "worker"\ndescription = "worker"\neffort = "basic"\n');
-      for (const value of ['provider/mo\u00a0del', 'provider/\u3000model']) {
-        await seedModelBindings(home, { key: value });
-        const result = await runLocalPreset(shell, presetDir, home, zcodeHome, { LC_ALL: 'C' });
-        assert.notEqual(result.code, 0, `${JSON.stringify(value)}: ${result.stdout}`);
-        assert.match(result.stdout + '\n' + result.stderr, /whitespace/);
-        await assert.rejects(readdir(zcodeHome), { code: 'ENOENT' });
-      }
-      for (const value of ['provider/mo\u0080del', 'provider/mo\u009fdel']) {
-        await seedModelBindings(home, { key: value });
-        const result = await runLocalPreset(shell, presetDir, home, zcodeHome, { LC_ALL: 'C' });
-        assert.notEqual(result.code, 0, `${JSON.stringify(value)}: ${result.stdout}`);
-        assert.match(result.stdout + '\n' + result.stderr, /control characters/);
-        await assert.rejects(readdir(zcodeHome), { code: 'ENOENT' });
-      }
-      await seedModelBindings(home, { key: 'provider/模型' });
-      const result = await runLocalPreset(shell, presetDir, home, zcodeHome, { LC_ALL: 'C' });
-      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-      assert.match(await readFile(path.join(zcodeHome, 'agents', 'worker.md'), 'utf8'), /^model: "provider\/模型"$/m);
-      if (!isPowerShell) {
-        const locales = await runResult('locale', ['-a']);
-        const utf8Locale = locales.stdout.split(/\r?\n/).find((locale) => /^(C\.utf-?8|en_US\.utf-?8)$/i.test(locale));
-        if (utf8Locale) {
-          await seedModelBindings(home, { key: 'provider/模\u200b\u200c型' });
-          const utf8Result = await runLocalPreset(shell, presetDir, home, zcodeHome, { LC_ALL: utf8Locale });
-          assert.equal(utf8Result.code, 0, `${utf8Result.stdout}\n${utf8Result.stderr}`);
-          assert.match(await readFile(path.join(zcodeHome, 'agents', 'worker.md'), 'utf8'), /^model: "provider\/模\u200b\u200c型"$/m);
-        } else {
-          t.diagnostic('UTF-8 locale unavailable; Unicode format character check not run');
-        }
-      }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  test(`${platform} installer accepts the documented preset schema example`, { skip }, async (t) => {
-    const shell = isPowerShell ? null : await findPosixShell();
-    if (!isPowerShell && !shell) return t.skip('POSIX shell is unavailable');
-    const root = await mkdtemp(path.join(repository, '.preset-schema-example-'));
-    const home = path.join(root, 'home');
-    const presetDir = path.join(root, 'preset');
-    const zcodeHome = path.join(root, 'target');
-    try {
-      const rolesReadme = await readFile(path.join(repository, 'shared', 'roles', 'README.md'), 'utf8');
-      const schemaSection = markdownSection(rolesReadme, 'preset.toml schema');
-      const example = schemaSection.match(/```toml\r?\n([\s\S]*?)```/);
-      assert.ok(example, 'preset schema example missing');
-      await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-      await writeFile(path.join(presetDir, 'preset.toml'), example[1]);
-      await writeFile(path.join(presetDir, 'roles', 'flash_low.md'), 'worker body\n');
-      await seedModelBindings(home, { glm_flash: 'provider/model' });
-      const result = await runLocalPreset(shell, presetDir, home, zcodeHome);
-      assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-      assert.match(await readFile(path.join(zcodeHome, 'agents', 'glm_5.3_flash_low.md'), 'utf8'), /^model: "provider\/model"$/m);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-}
-
-test('POSIX zcode installer resolves ds local model bindings', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-ds-'));
-  const home = path.join(root, 'home');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await seedModelBindings(home, { ds_flash: 'test-provider/deepseek-v4.1-flash' });
-    const result = await runResult(shell, ['install.sh', 'zcode', 'ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.match(text, /^model: "test-provider\/deepseek-v4\.1-flash"$/m, `resolved model missing: ${role}`);
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer resolves glm local bindings including role overrides', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-glm-'));
-  const home = path.join(root, 'home');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await seedModelBindings(home);
-    const result = await runResult(shell, ['install.sh', 'zcode', 'glm'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    const expectedModels = {
-      'glm_5.3_flash_low': testModelBindings.glm_flash,
-      'glm_5.3_flash_high': testModelBindings.glm_flash,
-      'glm_5.3_flash_max': testModelBindings.glm_flash,
-      'glm_5.4_high': testModelBindings.glm_main,
-      'glm_5.4_max': testModelBindings.glm_main,
-    };
-    for (const [role, expected] of Object.entries(expectedModels)) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.ok(text.includes(`model: "${expected}"`), `resolved model mismatch: ${role}`);
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer fails when local model bindings are missing', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-missing-'));
-  const home = path.join(root, 'home');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await mkdir(home, { recursive: true });
-    const result = await runResult(shell, ['install.sh', 'zcode', 'ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    const output = result.stdout + '\n' + result.stderr;
-    assert.match(output, /ds_flash/);
-    assert.match(output, /model-bindings\.toml/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer rejects malformed local model bindings', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-malformed-'));
-  const home = path.join(root, 'home');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await seedModelBindings(home, { ds_flash: 'bare-model' });
-    const result = await runResult(shell, ['install.sh', 'zcode', 'ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /providerId\/modelId/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer rejects duplicate local model binding keys', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-duplicate-'));
-  const home = path.join(root, 'home');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    const bindingDir = path.join(home, '.ai-vibecode-superpower');
-    await mkdir(bindingDir, { recursive: true });
-    await writeFile(path.join(bindingDir, 'model-bindings.toml'), '[zcode]\nds_flash = "a/b"\nds_flash = "c/d"\n');
-    const result = await runResult(shell, ['install.sh', 'zcode', 'ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /Repeated model binding key/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('PowerShell zcode installer resolves ds local model bindings', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'model-binding-powershell-'));
-  const home = path.join(root, 'profile');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await seedModelBindings(home, { ds_flash: 'test-provider/deepseek-v4.1-flash' });
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'], {
-      env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.ok(text.includes('model: "test-provider/deepseek-v4.1-flash"'), `resolved model missing: ${role}`);
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('PowerShell zcode installer fails when local model bindings are missing', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'model-binding-powershell-missing-'));
-  const home = path.join(root, 'profile');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await mkdir(home, { recursive: true });
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'], {
-      env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    const output = result.stdout + '\n' + result.stderr;
-    assert.match(output, /ds_flash/);
-    assert.match(output, /model-bindings\.toml/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('PowerShell zcode installer rejects malformed local model bindings', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'model-binding-powershell-malformed-'));
-  const home = path.join(root, 'profile');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await seedModelBindings(home, { ds_flash: 'bare-model' });
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'], {
-      env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /providerId\/modelId/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer rejects duplicate local model binding tables', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-duplicate-table-'));
-  const home = path.join(root, 'home');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    const bindingDir = path.join(home, '.ai-vibecode-superpower');
-    await mkdir(bindingDir, { recursive: true });
-    await writeFile(path.join(bindingDir, 'model-bindings.toml'), '[zcode]\nds_flash = "a/b"\n[zcode]\nds_flash = "c/d"\n');
-    const result = await runResult(shell, ['install.sh', 'zcode', 'ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /Repeated model binding table/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX codex installer rejects control characters in local model bindings', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.model-binding-codex-control-'));
-  const home = path.join(root, 'home');
-  const presetDir = path.join(root, 'codex-local');
-  const codexHome = path.join(root, '.codex');
-  try {
-    await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "codex local binding"\n\n[codex]\nmodel = "local:codex_model"\n\n[[codex.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
-    await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-    const bindingDir = path.join(home, '.ai-vibecode-superpower');
-    await mkdir(bindingDir, { recursive: true });
-    for (const value of ['a\\nb', 'a\\n', 'a\u0080b', 'a\u009fb']) {
-      await writeFile(path.join(bindingDir, 'model-bindings.toml'), `[codex]\ncodex_model = "${value}"\n`);
-      const result = await runResult(shell, ['install.sh', 'codex', posixHome(presetDir)], {
-        cwd: repository,
-        env: { ...process.env, HOME: posixHome(home), CODEX_HOME: posixHome(codexHome) },
-      });
-      assert.notEqual(result.code, 0, `${value}: ${result.stdout}`);
-      assert.match(result.stdout + '\n' + result.stderr, /control characters/);
-      await assert.rejects(readdir(codexHome), { code: 'ENOENT' }, 'invalid binding must not be installed');
-    }
-    await writeFile(path.join(bindingDir, 'model-bindings.toml'), '[codex]\ncodex_model = "model with spaces"\n');
-    const result = await runResult(shell, ['install.sh', 'codex', posixHome(presetDir)], {
-      cwd: repository,
-      env: { ...process.env, HOME: posixHome(home), CODEX_HOME: posixHome(codexHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(await readFile(path.join(codexHome, 'agents', 'ai-vibecode-superpower', 'my_worker.toml'), 'utf8'), /^model = "model with spaces"$/m);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('PowerShell zcode installer rejects duplicate local model binding tables', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'model-binding-powershell-duplicate-table-'));
-  const home = path.join(root, 'profile');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    const bindingDir = path.join(home, '.ai-vibecode-superpower');
-    await mkdir(bindingDir, { recursive: true });
-    await writeFile(path.join(bindingDir, 'model-bindings.toml'), '[zcode]\nds_flash = "a/b"\n[zcode]\nds_flash = "c/d"\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'ds'], {
-      env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /Repeated model binding table/);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('PowerShell codex installer rejects control characters in local model bindings', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'model-binding-powershell-codex-control-'));
-  const home = path.join(root, 'profile');
-  const presetDir = path.join(root, 'codex-local');
-  const codexHome = path.join(root, '.codex');
-  try {
-    await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "codex local binding"\n\n[codex]\nmodel = "local:codex_model"\n\n[[codex.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
-    await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-    const bindingDir = path.join(home, '.ai-vibecode-superpower');
-    await mkdir(bindingDir, { recursive: true });
-    for (const value of ['a\\nb', 'a\\n', 'a\u0080b', 'a\u009fb']) {
-      await writeFile(path.join(bindingDir, 'model-bindings.toml'), `[codex]\ncodex_model = "${value}"\n`);
-      const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', presetDir], {
-        env: { ...process.env, USERPROFILE: home, CODEX_HOME: codexHome },
-      });
-      assert.notEqual(result.code, 0, `${value}: ${result.stdout}`);
-      assert.match(result.stdout + '\n' + result.stderr, /control characters/);
-      await assert.rejects(readdir(codexHome), { code: 'ENOENT' }, 'invalid binding must not be installed');
-    }
-    await writeFile(path.join(bindingDir, 'model-bindings.toml'), '[codex]\ncodex_model = "model with spaces"\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'codex', '-Preset', presetDir], {
-      env: { ...process.env, USERPROFILE: home, CODEX_HOME: codexHome },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(await readFile(path.join(codexHome, 'agents', 'ai-vibecode-superpower', 'my_worker.toml'), 'utf8'), /^model = "model with spaces"$/m);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer resolves local bindings in an external preset', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.external-binding-zcode-'));
-  const home = path.join(root, 'home');
-  const externalRoot = path.join(home, '.ai-vibecode-superpower', 'presets');
-  const presetDir = path.join(externalRoot, 'zcode-ds');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await mkdir(externalRoot, { recursive: true });
-    await cp(path.join(presetsRoot, 'ds'), presetDir, { recursive: true });
-    await seedModelBindings(home, { ds_flash: 'test-provider/deepseek-v4.1-flash' });
-    const result = await runResult(shell, ['install.sh', 'zcode', '--external', 'zcode-ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.match(text, /^model: "test-provider\/deepseek-v4\.1-flash"$/m, `external binding model missing: ${role}`);
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test('POSIX external preset menu selects the displayed preset despite a same-named cwd directory', { skip: process.platform === 'win32' }, async (t) => {
   const shell = await findPosixShell();
   if (!shell) return t.skip('POSIX shell is unavailable');
@@ -1588,51 +988,22 @@ test('POSIX external preset menu selects the displayed preset despite a same-nam
   ].join('\n');
   try {
     await mkdir(path.dirname(external), { recursive: true });
-    await cp(path.join(presetsRoot, 'ds'), external, { recursive: true });
+    await cp(path.join(presetsRoot, 'gpt'), external, { recursive: true });
     const preset = await readFile(path.join(external, 'preset.toml'), 'utf8');
-    await writeFile(path.join(external, 'preset.toml'), preset.replace('local:ds_flash', 'external/model'));
+    await writeFile(path.join(external, 'preset.toml'), preset.replace('gpt-6-luna', 'external/model'));
     await cp(external, cwdPreset, { recursive: true });
-    await writeFile(path.join(cwdPreset, 'preset.toml'), preset.replace('local:ds_flash', 'cwd/model'));
+    await writeFile(path.join(cwdPreset, 'preset.toml'), preset.replace('gpt-6-luna', 'cwd/model'));
     const choices = [['1', 'external/model'], ['same-name', 'external/model'], ['./same-name', 'cwd/model']];
     for (const [index, [choice, expectedModel]] of choices.entries()) {
-      const zcodeHome = path.join(root, `zcode-${index}`);
-      const result = await runResult('python3', ['-c', ptyRunner, shell, posixInstaller, 'zcode', '--external'], {
+      const codexHome = path.join(root, `codex-${index}`);
+      const result = await runResult('python3', ['-c', ptyRunner, shell, posixInstaller, 'codex', '--external'], {
         cwd: root, timeout: 30000,
-        env: { ...process.env, HOME: home, ZCODE_HOME: zcodeHome, MENU_CHOICE: choice },
+        env: { ...process.env, HOME: home, CODEX_HOME: codexHome, MENU_CHOICE: choice },
       });
       assert.equal(result.code, 0, result.stdout + '\n' + result.stderr);
       assert.match(result.stdout, /1\) same-name/);
-      const installed = await readFile(path.join(zcodeHome, 'agents', 'ds_4.1_flash_low.md'), 'utf8');
-      assert.equal(installed.split(/\r?\n/).find((line) => line.startsWith('model:')), `model: "${expectedModel}"`, choice);
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('POSIX zcode installer installs an external preset from the fixed root', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.external-preset-zcode-'));
-  const home = path.join(root, 'home');
-  const externalRoot = path.join(home, '.ai-vibecode-superpower', 'presets');
-  const presetDir = path.join(externalRoot, 'zcode-ds');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await mkdir(externalRoot, { recursive: true });
-    await cp(path.join(presetsRoot, 'ds'), presetDir, { recursive: true });
-    const presetFile = path.join(presetDir, 'preset.toml');
-    const presetText = await readFile(presetFile, 'utf8');
-    await writeFile(presetFile, presetText.replace('local:ds_flash', 'example-provider/example-model'));
-    const result = await runResult(shell, ['install.sh', 'zcode', '--external', 'zcode-ds'], {
-      cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /External preset directory:/);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.match(text, /^model: "example-provider\/example-model"$/m, `external model missing: ${role}`);
+      const installed = await readFile(path.join(codexHome, 'agents', 'ai-vibecode-superpower', 'gpt_6_luna_medium.toml'), 'utf8');
+      assert.equal(installed.split(/\r?\n/).find((line) => line.startsWith('model = ')), `model = "${expectedModel}"`, choice);
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -1658,7 +1029,7 @@ test('POSIX codex installer installs an external preset from the fixed root', as
     assert.match(result.stdout, /External preset directory:/);
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml'));
-    assert.equal(roleFiles.length, 12);
+    assert.equal(roleFiles.length, 13);
     const firstRole = await readFile(path.join(roleDir, 'gpt_6_luna_high.toml'), 'utf8');
     assert.match(firstRole, /^model = "gpt-6-luna"$/m);
   } finally {
@@ -1672,11 +1043,11 @@ test('POSIX installer creates the external preset root and reports a missing pre
   const root = await mkdtemp(path.join(repository, '.external-preset-missing-'));
   const home = path.join(root, 'home');
   const externalRoot = path.join(home, '.ai-vibecode-superpower', 'presets');
-  const zcodeHome = path.join(root, '.zcode');
+  const codexHome = path.join(root, '.codex');
   try {
-    const result = await runResult(shell, ['install.sh', 'zcode', '--external', 'missing'], {
+    const result = await runResult(shell, ['install.sh', 'codex', '--external', 'missing'], {
       cwd: repository,
-      env: { ...process.env, HOME: home, ZCODE_HOME: posixHome(zcodeHome) },
+      env: { ...process.env, HOME: home, CODEX_HOME: posixHome(codexHome) },
     });
     assert.notEqual(result.code, 0);
     const output = result.stdout + '\n' + result.stderr;
@@ -1688,38 +1059,12 @@ test('POSIX installer creates the external preset root and reports a missing pre
   }
 });
 
-test('PowerShell zcode installer installs an external preset from the fixed root', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'external-preset-powershell-'));
-  const home = path.join(root, 'home');
-  const externalRoot = path.join(home, '.ai-vibecode-superpower', 'presets');
-  const presetDir = path.join(externalRoot, 'zcode-ds');
-  const zcodeHome = path.join(root, '.zcode');
-  try {
-    await mkdir(externalRoot, { recursive: true });
-    await cp(path.join(presetsRoot, 'ds'), presetDir, { recursive: true });
-    const presetFile = path.join(presetDir, 'preset.toml');
-    const presetText = await readFile(presetFile, 'utf8');
-    await writeFile(presetFile, presetText.replace('local:ds_flash', 'example-provider/example-model'));
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', 'zcode-ds', '-External'], {
-      env: { ...process.env, USERPROFILE: home, ZCODE_HOME: zcodeHome },
-    });
-    assert.equal(result.code, 0, `${result.stdout}\n${result.stderr}`);
-    assert.match(result.stdout, /External preset directory:/);
-    for (const role of ['ds_4.1_flash_low', 'ds_4.1_flash_high', 'ds_4.1_flash_max']) {
-      const text = await readFile(path.join(zcodeHome, 'agents', `${role}.md`), 'utf8');
-      assert.match(text, /^model: "example-provider\/example-model"$/m, `external model missing: ${role}`);
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test('merged POSIX installer requires an explicit client when stdin is not interactive', async (t) => {
   const shell = await findPosixShell();
   if (!shell) return t.skip('POSIX shell is unavailable');
   const result = await runResult(shell, ['install.sh'], { cwd: repository });
   assert.notEqual(result.code, 0, result.stdout);
-  assert.match(result.stdout + '\n' + result.stderr, /No client specified\. Usage: sh install\.sh <codex\|zcode\|dsh\|all>/);
+  assert.match(result.stdout + '\n' + result.stderr, /No client specified\. Usage: sh install\.sh <codex\|dsh\|all>/);
 });
 
 test('merged POSIX installer rejects unknown clients', async (t) => {
@@ -1737,11 +1082,11 @@ test('POSIX installer reports a preset role without any model binding', async (t
   const presetDir = path.join(root, 'preset');
   try {
     await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "broken preset"\n\n[zcode]\n\n[[zcode.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
+    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "broken preset"\n\n[codex]\n\n[[codex.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
     await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-    const result = await runResult(shell, ['install.sh', 'zcode', posixHome(presetDir)], {
+    const result = await runResult(shell, ['install.sh', 'codex', posixHome(presetDir)], {
       cwd: repository,
-      env: { ...process.env, HOME: posixHome(root), ZCODE_HOME: posixHome(path.join(root, 'target')) },
+      env: { ...process.env, HOME: posixHome(root), CODEX_HOME: posixHome(path.join(root, 'target')) },
     });
     assert.notEqual(result.code, 0, result.stdout);
     assert.match(result.stdout + '\n' + result.stderr, /has no model/i);

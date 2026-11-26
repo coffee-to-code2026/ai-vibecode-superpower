@@ -1,6 +1,6 @@
 # ai-vibecode-superpower
 
-本仓库维护可安装的 Codex 与 ZCode 全局配置、agent role 与 standalone skills；共享平台文档、skills、角色预设与行为规范放在 `shared/`。本分支额外维护 `dsh` 宿主适配。项目级约定只在本文件说明；运行时全局行为不在此复制。
+本仓库维护可安装的 Codex 与 DeepSeek（`dsh`）全局配置、agent role 与 standalone skills；共享平台文档、skills、角色预设与行为规范放在 `shared/`。ZCode 与 opencode 不在本分支维护。项目级约定只在本文件说明；运行时全局行为不在此复制。
 
 ## 提示词与文档写作
 
@@ -20,14 +20,21 @@
 
 ## 权威来源
 
-- 两个宿主共用[全局行为规范](shared/global-instructions.md)、[平台文档](shared/docs/system/README.md)和 [skills](shared/skills/)。安装器将全局规范中的 `<GLOBAL_HOME>` 展开为目标 home。
+- Codex 与 dsh 共用[全局行为规范](shared/global-instructions.md)、[系统命令索引](shared/docs/system/README.md)和 [skills](shared/skills/)。安装器将全局规范中的 `<GLOBAL_HOME>` 展开为目标 home。
 - 工作流路由、交接与验收见[工作流 skill](shared/skills/orchestrate-model-workflow/SKILL.md)。Codex 专属技能资产在 [skill-assets/](codex-global-config/skill-assets/)。
-- 角色数据在[预设目录](shared/roles/presets/)中维护。schema、模型绑定与宿主翻译见[角色规范](shared/roles/README.md)。宿主角色文件由安装器生成。
+- 各预设的模型绑定和专有正文在[预设目录](shared/roles/presets/)，跨预设共用的正文在[共享角色正文](shared/roles/bodies/)。schema、同步方式与宿主翻译见[角色规范](shared/roles/README.md)。
 - 安装参数与合并行为以 [Windows 安装器](install.ps1)和 [macOS/Linux 安装器](install.sh)为准。
-- 本分支额外维护 `dsh` 宿主：`dsh-global-config/` 只保留 `docs/`，全局指令与 skills 复用 `shared/`；dsh 没有角色文件机制，安装器为其跳过预设渲染并探测 `deepseek-v4.1-flash` 与 `reasoningEfforts` 声明（provider 参考 `duocai-deepseek`）。Codex 与 ZCode 完全跟随上游，opencode 不在本分支维护。
+- dsh 宿主：`dsh-global-config/` 只保留 `docs/`，全局指令与 skills 复用 `shared/`；dsh 没有角色文件机制，安装器为其跳过预设渲染并探测 `deepseek-v4.1-flash` 与 `reasoningEfforts` 声明（provider 参考 `duocai-deepseek`）。dsh 的子代理路由受 `allowedModels` 白名单约束，默认沿用父路由，详见 `dsh-global-config/README.md`。
+
+## 文档维护
+
+- `shared/global-instructions.md` 维护跨项目的行为与授权边界。通用命令约定归共享索引，平台文档补充各平台的语法、工具安装和排障。
+- 新增或修改命令文档时，写清适用条件、预检、可核对的成功证据和失败边界；按风险保留必要的平台差异，不用抽象措辞替代可执行说明。
+- 新增平台或工具文档时，在共享索引登记适用条件。
+- 不在公开规范中保存主机地址、账号、密钥、令牌、生产连接信息或其他敏感事实。
 
 ## 修改与验证
 
-1. 修改仓库中的权威来源，安装产物由安装器生成。内置预设的 `preset.toml` 或角色正文变更后，运行 `-UpdateRoleManifest` / `--update-role-manifest` 更新 [presets.sha256](shared/roles/presets.sha256)。新增模型方案只需增加预设并更新 manifest。本机模型绑定保存在仓库外。
+1. 内置预设或共享正文变更后，运行 `-UpdateRoleManifest` / `--update-role-manifest` 同步正文并更新 [presets.sha256](shared/roles/presets.sha256)。新增模型方案只需增加预设并更新 manifest。本仓库只有 `gpt` 一个内置预设，角色模型直接写 `gpt-6*` 字面值。
 2. 只有用户要求部署时，运行对应平台的 `install` 脚本并选择目标客户端与预设，核对已安装文件与渲染产物一致。
 3. 保留实际错误和未验证项；不得用未证明兼容的 fallback 隐藏问题。

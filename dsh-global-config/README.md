@@ -13,7 +13,7 @@
 - `AGENTS.md`：由 `shared/global-instructions.md` 展开 `<GLOBAL_HOME>` 得到，由 `dsh-agent-instructions` 在会话首请求加载，加入 `<DSH_HOME>/docs` 系统文档路由。
 - `skills/`：`shared/skills/` 下全部受管 skill（含 `orchestrate-model-workflow`）。
 
-dsh 没有独立 subagent 角色文件机制（区别于 Codex、ZCode 与 opencode 的角色文件），因此预设的 `[dsh]` 宿主小节不存在：dsh 安装不渲染任何角色文件，角色只作为 skill 内的模型档与职责选择依据。
+dsh 没有独立 subagent 角色文件机制（区别于 Codex 的角色文件），因此预设的 `[dsh]` 宿主小节不存在：dsh 安装不渲染任何角色文件，角色只作为 skill 内的模型档与职责选择依据。
 
 ## 模型与思考档分层
 
@@ -63,5 +63,5 @@ sh ./install.sh dsh
 
 ## 已知约束
 
-- `agent-toolchain` 的 `configure` 写入 Codex `.codex/config.toml`、ZCode 配置或项目 `opencode.json` 的 `mcp`；dsh 没有项目级配置文件落点（MCP 由 cordis patch 声明），因此在 dsh 中接入 MCP 需按 `@deepseek-ai/dsh-mcp-client` 另行配置。
+- `agent-toolchain` 的 `configure` 写入 Codex `.codex/config.toml`（该共享 skill 另支持 ZCode 与 opencode 落点）；dsh 没有项目级配置文件落点（MCP 由 cordis patch 声明），因此在 dsh 中接入 MCP 需按 `@deepseek-ai/dsh-mcp-client` 另行配置。
 - 派发被 `not allowed for this Session` 拒绝时是会话白名单快照与当前配置不一致，需要新开会话或重启 dsh web，不触发角色降级。

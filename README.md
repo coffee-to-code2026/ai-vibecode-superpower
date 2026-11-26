@@ -1,8 +1,8 @@
 # ai-vibecode-superpower
 
-> 把 Codex、ZCode 与 DeepSeek Harness 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
+> 把 Codex 与 DeepSeek Harness 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
 
-`ai-vibecode-superpower` 是可安装的 Codex / ZCode / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。三个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。
+`ai-vibecode-superpower` 是可安装的 Codex / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。两个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。
 
 ## 你真正得到的提升
 
@@ -55,7 +55,7 @@ flowchart LR
 
 这不是“多开几个 agent”。它是一套明确分工的工程闭环：低成本工作尽量并行和复用，高强度判断只在证据不足、风险上升或需要独立复查时介入；每次交付都要经过与任务风险相称的验证。
 
-`orchestrate-model-workflow` 是 standalone skill，只提供行为级路由和质量门建议；宿主（Codex 或 ZCode）原生负责 agent 创建、通信、等待和汇总，不引入额外控制平面。
+`orchestrate-model-workflow` 是 standalone skill，只提供行为级路由和质量门建议；宿主（Codex 或 dsh）原生负责 agent 创建、通信、等待和汇总，不引入额外控制平面。
 
 ## 适合什么场景
 
@@ -68,18 +68,9 @@ flowchart LR
 
 ## 快速安装
 
-每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择预设来源（内置/外置）、客户端和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。本分支的安装器额外提供 `dsh` 客户端（不消费预设，只装共享指令、docs 与 skills）与 `all` 一次装 Codex、ZCode、dsh。
+每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择预设来源（内置/外置）、客户端和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。安装器提供 `codex`、`dsh` 与 `all`（依次装 Codex、dsh）三个入口。
 
-**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设（如 `glm`、`gpt`、`ds`）翻译生成的宿主配置。`gpt`（Codex）可直接使用；ZCode 的 `glm` / `ds` 使用 `local:` 键，需要一次性创建 `~/.ai-vibecode-superpower/model-bindings.toml`（Windows 为 `%USERPROFILE%\.ai-vibecode-superpower\model-bindings.toml`），填入当前 ZCode Picker 中的实际 `providerId/modelId`：
-
-```toml
-[zcode]
-glm_flash = "<your-glm-plan>/GLM-5.3-Flash"
-glm_main  = "<your-glm-plan>/GLM-5.4"
-ds_flash  = "<your-deepseek-provider>/<your-deepseek-model>"
-```
-
-只需提供所选预设引用的键，缺失时安装会直接报错。外部预设写具体 `provider/model` 时仍兼容、不需要绑定文件；写 `local:` 时同样走绑定层。要用其他模型或混合模型（如 GPT 写码 + GLM 复审）时，复制一个预设目录并修改角色 `model` 即可，详见 [`shared/roles/README.md`](shared/roles/README.md)。预设也可以放在仓库外：固定目录为 `~/.ai-vibecode-superpower/presets/`，安装时选择 External 来源或传 `--external` / `-External`，不会修改仓库。安装交互会先选内置/外置来源，再选客户端，然后只列出支持该客户端的预设并标注默认值。
+**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设翻译生成的宿主配置。本仓库内置 `gpt`（Codex，13 角色，模型 `gpt-6*` 系列直接写死）。要换模型或混合模型时，复制 `shared/roles/presets/gpt/` 并修改各角色 `model`，详见 [`shared/roles/README.md`](shared/roles/README.md)。预设也可放在仓库外：固定目录 `~/.ai-vibecode-superpower/presets/`，安装时选 External 来源或传 `--external` / `-External`。
 
 ### Codex
 
@@ -122,30 +113,6 @@ max_depth = 1
 goals = true
 ```
 
-### ZCode
-
-- 可在 ZCode 会话运行时安装；安装成功后重启 ZCode，使 `~/.zcode/agents` 的角色和 `~/.zcode/skills` 生效。
-- 角色由所选预设（默认 `glm`，5 个角色）翻译生成；命名公式与各角色职责见 [`shared/roles/README.md`](shared/roles/README.md) 与预设文件。换个预设，同一套安装流程生成不同的角色集合。
-- 内置 `glm` / `ds` 的 `model` 为 `local:` 键；先按“角色预设”创建绑定文件，再运行安装器。缺失绑定会安装失败；外部预设写具体 `provider/model` 时不需要绑定文件。
-- 安装器只管理 `AGENTS.md`、`docs/`、按所选预设渲染后平铺安装到 `~/.zcode/agents/` 顶层的 md agent（新版 ZCode 宿主只扫描该目录顶层，子目录不参与发现）和受管的 skills；不修改 ZCode 的 `cli/`、`v2/`、插件缓存或用户自建的其它 skills/agents。已有的 `AGENTS.md` 会先备份再替换。
-
-**Windows（PowerShell 7）**，在仓库根目录运行：
-
-```powershell
-& .\install.ps1 -Client zcode            # 交互选择来源与预设
-& .\install.ps1 -Client zcode -Preset glm
-& .\install.ps1 -Client zcode -Preset zcode-ds -External   # 外部预设
-& .\install.ps1 -Client zcode -Preset D:\my-presets\deepseek   # 任意自定义预设目录
-```
-
-**macOS 或 Linux**：
-
-```sh
-sh ./install.sh zcode          # 交互选择来源与预设
-sh ./install.sh zcode glm
-sh ./install.sh zcode --external zcode-ds   # 外部预设
-```
-
 ### DSH
 
 DeepSeek Harness 适配分发全局行为规范与 `orchestrate-model-workflow`（dsh 变体），角色分层用 dsh 模型配置（当前 profile 的 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`，旧版为 `$DSH_HOME/settings.yaml`，默认 home `~/.dsh`；本机参考 `duocai-deepseek` provider）的 `deepseek-v4.1-flash` 模型及其 `reasoningEfforts`（`low` / `high` / `max`）表达；dsh 没有角色文件机制，`agent-toolchain` 因无项目级 MCP 落点而不分发。安装器只探测并提示该模型档与 `reasoningEfforts` 是否已声明，不写入或覆盖。
@@ -181,6 +148,6 @@ sh ./install.sh dsh
 - [`orchestrate-model-workflow`](shared/skills/orchestrate-model-workflow/SKILL.md)：工作流路由、交接与验收规范。
 - [角色预设与翻译器规范](shared/roles/README.md) / [内置预设](shared/roles/presets/)：角色 schema、翻译规则、内置预设与自定义方法。
 - [DeepSeek（dsh）适配包](dsh-global-config/README.md)：dsh 的模型分层与安装说明。
-- [统一安装器：Windows](install.ps1) / [macOS/Linux](install.sh)（交互选择或指定 `codex` / `zcode` / `dsh` 客户端与预设）。
+- [统一安装器：Windows](install.ps1) / [macOS/Linux](install.sh)（交互选择或指定 `codex` / `dsh` 客户端与预设）。
 
 问题或建议：QQ群 `1105515344`
