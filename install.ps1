@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$Client, [string]$Preset, [switch]$External, [switch]$UpdateRoleManifest)
+param([string]$Client, [string]$Preset, [string]$Variants, [switch]$External, [switch]$UpdateRoleManifest)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -87,8 +87,8 @@ function ConvertFrom-PresetValue([string]$Value, [string]$Context) {
     $v = $Value.Trim()
     if ($v.StartsWith('[') -and $v.EndsWith(']')) {
         $inner = $v.Substring(1, $v.Length - 2).Trim()
-        if ($inner.Length -eq 0) { return @() }
-        return @($inner -split ',' | ForEach-Object { ConvertFrom-PresetScalar $_ "$Context item" })
+        if ($inner.Length -eq 0) { return ,@() }
+        return ,@($inner -split ',' | ForEach-Object { ConvertFrom-PresetScalar $_ "$Context item" })
     }
     return ConvertFrom-PresetScalar $Value $Context
 }
@@ -137,6 +137,295 @@ function Read-Preset([string]$PresetFile) {
     return $preset
 }
 
+function Assert-ModelBindingValue([string]$HostSection, [string]$Value, [string]$Context) {
+    if ($Value.StartsWith('local:')) { throw "Invalid model binding in ${Context}: value must not start with local:" }
+    if ($Value.Length -eq 0) { throw "Invalid model binding in ${Context}: value must not be empty" }
+    if ($Value -match '[\x00-\x1F\x7F-\x9F]') { throw "Invalid model binding in ${Context}: value must not contain control characters" }
+    if ($HostSection -ceq 'zcode') {
+        if ($Value -match '\s') { throw "Invalid model binding in ${Context}: value must not contain whitespace" }
+        $slash = $Value.IndexOf('/')
+        if ($slash -lt 0) { throw "Invalid model binding in ${Context}: value must be providerId/modelId" }
+        if ($slash -eq 0 -or $slash -eq ($Value.Length - 1)) { throw "Invalid model binding in ${Context}: providerId and modelId must be non-empty" }
+    }
+}
+
+function Read-ModelBindings([string]$Path, [string]$HostSection) {
+    # 顶层 key -> 绑定值记录；Value 为解析后的字符串，Line 供 resolve 报错定位。
+    $bindings = [hashtable]::new([StringComparer]::Ordinal)
+    $seen = @{ zcode = [hashtable]::new([StringComparer]::Ordinal); codex = [hashtable]::new([StringComparer]::Ordinal) }
+    $seenTables = [hashtable]::new([StringComparer]::Ordinal)
+    $section = $null
+    $lineNumber = 0
+    foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+        $lineNumber += 1
+        if ($lineNumber -eq 1) { $line = $line.TrimStart([char[]]@([char]0xFEFF)) }
+        $trimmed = $line.Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith('#')) { continue }
+        if ($trimmed.StartsWith('[')) {
+            if ($trimmed -cne '[zcode]' -and $trimmed -cne '[codex]') { throw "Unsupported model binding table in ${Path}:${lineNumber}: $trimmed" }
+            if ($seenTables.ContainsKey($trimmed)) { throw "Repeated model binding table in ${Path}:${lineNumber}: $trimmed" }
+            $seenTables[$trimmed] = $true
+            $section = $trimmed.Substring(1, $trimmed.Length - 2)
+            continue
+        }
+        if ($null -eq $section) { throw "Unsupported model binding line in ${Path}:${lineNumber}: $trimmed (expected [zcode] or [codex] section first)" }
+        $separator = $trimmed.IndexOf('=')
+        if ($separator -lt 1) { throw "Unsupported model binding line in ${Path}:${lineNumber}: $trimmed" }
+        $key = $trimmed.Substring(0, $separator).Trim()
+        if ($key -notmatch '^[A-Za-z][A-Za-z0-9_-]*$') { throw "Unsupported model binding key in ${Path}:${lineNumber}: $key" }
+        if ($seen[$section].ContainsKey($key)) { throw "Repeated model binding key in ${Path}:${lineNumber}: $($section)/$key" }
+        $seen[$section][$key] = $true
+        $rawValue = $trimmed.Substring($separator + 1).Trim()
+        if ($rawValue.Length -lt 2 -or -not $rawValue.StartsWith('"') -or -not $rawValue.EndsWith('"')) {
+            throw "Model binding value must be a double-quoted string in ${Path}:${lineNumber}: $($section)/$key"
+        }
+        $value = [string](ConvertFrom-PresetScalar $rawValue "${Path}:${lineNumber} ($($section)/$key)")
+        if ($section -ceq $HostSection) { $bindings[$key] = @{ Value = $value; Line = $lineNumber } }
+    }
+    return $bindings
+}
+
+function Resolve-ModelBindings([hashtable]$Preset, [string]$HostSection, [string]$BindingsFile, [string]$VariantsSpec, [bool]$Interactive) {
+    $hostTable = $Preset.sections[$HostSection]
+    $required = [Collections.Generic.List[string]]::new()
+    foreach ($role in $hostTable.roles) {
+        $effective = $null
+        if ($role.Contains('model')) { $effective = [string]$role.model }
+        elseif ($hostTable.Contains('model')) { $effective = [string]$hostTable.model }
+        if ($null -ne $effective -and $effective.StartsWith('local:')) {
+            $key = $effective.Substring(6)
+            if ($key -cnotmatch '\A[A-Za-z][A-Za-z0-9_-]*\z') { throw "Invalid local model reference in [$HostSection]: $effective (expected local:<key>)" }
+            $role['localKey'] = $key
+            if (-not $required.Contains($key)) { $required.Add($key) }
+        } else {
+            $role.Remove('localKey')
+        }
+    }
+    $labels = [Collections.Generic.List[string]]::new()
+    $variantModels = [hashtable]::new([StringComparer]::Ordinal)
+    $resolution = @{ Labels = $labels; Models = $variantModels; File = $BindingsFile; Default = $true; SingleLabel = $null }
+    if ($required.Count -eq 0) { return $resolution }
+    $requiredDisplay = $required -join ', '
+    if ([string]::IsNullOrWhiteSpace($BindingsFile)) {
+        throw "Cannot resolve model bindings file: USERPROFILE is not set (required keys in [$HostSection]: $requiredDisplay)"
+    }
+    if (-not (Test-Path -LiteralPath $BindingsFile -PathType Leaf)) {
+        throw "Model bindings file not found: $BindingsFile (required keys in [$HostSection]: $requiredDisplay)"
+    }
+    $bindings = Read-ModelBindings $BindingsFile $HostSection
+    $missing = @($required | Where-Object { -not $bindings.ContainsKey($_) })
+    if ($missing.Count -gt 0) { throw "Missing model binding keys in ${BindingsFile} [$HostSection]: $($missing -join ', ')" }
+
+    # 枚举可用 provider 组：default 是精确键组；<key>_<label> 是额外组。
+    # 只枚举绑定文件显式写出的键；覆盖性留到选择后只对选中组校验。
+    $availableGroups = [Collections.Generic.List[string]]::new()
+    $availableGroups.Add('default')
+    if ($HostSection -ceq 'zcode') {
+        $labelSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $orderedKeys = @($bindings.Keys | Sort-Object { $bindings[$_].Line })
+        foreach ($bindingKey in $orderedKeys) {
+            $isRequired = $required.Contains($bindingKey)
+            foreach ($key in $required) {
+                if (-not $bindingKey.StartsWith($key + '_', [StringComparison]::Ordinal)) { continue }
+                $candidateLabel = $bindingKey.Substring($key.Length + 1)
+                if ($candidateLabel -ceq 'default' -or $candidateLabel -ceq 'all') {
+                    if (-not $isRequired) { throw "Reserved model variant label in ${BindingsFile}: $bindingKey (label must not be default or all)" }
+                    continue
+                }
+                if ($candidateLabel -cnotmatch '^[a-z0-9][a-z0-9_-]*$') {
+                    if (-not $isRequired) { throw "Invalid model variant label in ${BindingsFile}: $bindingKey (expected <key>_<lowercase-label>)" }
+                    continue
+                }
+                if (-not $isRequired) { [void]$labelSet.Add($candidateLabel) }
+            }
+        }
+        $labelArray = [string[]]@($labelSet)
+        if ($labelArray.Count -gt 0) {
+            [Array]::Sort($labelArray, [StringComparer]::Ordinal)
+            foreach ($variantLabel in $labelArray) { $availableGroups.Add($variantLabel) }
+        }
+    }
+
+    $spec = $VariantsSpec
+    if ([string]::IsNullOrWhiteSpace($spec)) {
+        if ($availableGroups.Count -eq 1) {
+            $spec = 'all'
+        } elseif ($Interactive) {
+            Write-Host "Detected provider groups in ${BindingsFile} [$HostSection]:"
+            for ($groupIndex = 0; $groupIndex -lt $availableGroups.Count; $groupIndex++) {
+                $group = $availableGroups[$groupIndex]
+                $mark = if ($group -ceq 'default') { ' [default]' } else { '' }
+                $preview = [Collections.Generic.List[string]]::new()
+                foreach ($key in $required) {
+                    $bindingKey = if ($group -ceq 'default') { $key } else { "${key}_${group}" }
+                    if ($bindings.ContainsKey($bindingKey)) { $preview.Add("$bindingKey=$([string]$bindings[$bindingKey].Value)") }
+                    else { $preview.Add("$bindingKey=<missing>") }
+                }
+                Write-Host ("  {0}) {1}{2} - {3}" -f ($groupIndex + 1), $group, $mark, ($preview -join '; '))
+            }
+            $spec = Read-Host 'Select provider groups to install (numbers or names, comma-separated; empty = all)'
+        } else {
+            $spec = 'all'
+        }
+    }
+
+    $tokens = @()
+    if (-not [string]::IsNullOrWhiteSpace($spec)) { $tokens = @($spec -split '[,\s]+' | Where-Object { $_ -ne '' }) }
+    $selected = [Collections.Generic.List[string]]::new()
+    if ($tokens.Count -eq 0) {
+        foreach ($group in $availableGroups) { $selected.Add($group) }
+    } else {
+        foreach ($token in $tokens) {
+            if ($token -ceq 'all') {
+                if ($tokens.Count -ne 1) { throw "Provider group 'all' cannot be combined with other groups" }
+                foreach ($group in $availableGroups) { if (-not $selected.Contains($group)) { $selected.Add($group) } }
+                continue
+            }
+            $resolvedGroup = $null
+            # 组名优先于菜单编号，避免数字 label 被当作编号。
+            if ($availableGroups.Contains($token)) { $resolvedGroup = $token }
+            elseif ($token -match '^\d+$') {
+                $number = 0
+                if ([int]::TryParse($token, [ref]$number) -and $number -ge 1 -and $number -le $availableGroups.Count) {
+                    $resolvedGroup = $availableGroups[$number - 1]
+                }
+            }
+            if ($null -eq $resolvedGroup) {
+                throw "Unknown provider group '$token' in ${BindingsFile} [$HostSection]; available: $($availableGroups -join ' ')"
+            }
+            if (-not $selected.Contains($resolvedGroup)) { $selected.Add($resolvedGroup) }
+        }
+    }
+
+    # 按菜单顺序规范化并去重。
+    $ordered = [Collections.Generic.List[string]]::new()
+    foreach ($group in $availableGroups) { if ($selected.Contains($group)) { $ordered.Add($group) } }
+    if ($ordered.Count -eq 0) { throw 'No provider group selected' }
+    $defaultSelected = $ordered.Contains('default')
+    $selectedLabels = @($ordered | Where-Object { $_ -cne 'default' })
+    $resolution.Default = $defaultSelected
+
+    # 选择恰好一组时按普通单 provider 安装：角色名不加后缀，local:<key> 解析为该组绑定。
+    if ($ordered.Count -eq 1 -and -not $defaultSelected) {
+        $singleLabel = [string]$ordered[0]
+        $missingSingle = @($required | Where-Object { -not $bindings.ContainsKey($_ + '_' + $singleLabel) })
+        if ($missingSingle.Count -gt 0) {
+            $missingSingleKeys = @($missingSingle | ForEach-Object { $_ + '_' + $singleLabel }) -join ', '
+            throw "Selected provider group must cover every referenced key in ${BindingsFile} [$HostSection]; missing: $missingSingleKeys"
+        }
+        foreach ($key in $required) {
+            $bindingKey = $key + '_' + $singleLabel
+            $binding = $bindings[$bindingKey]
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$bindingKey)"
+        }
+        foreach ($role in $hostTable.roles) {
+            if ($role.Contains('localKey')) {
+                $bindingKey = [string]$role.localKey + '_' + $singleLabel
+                $role['model'] = [string]$bindings[$bindingKey].Value
+            }
+        }
+        $resolution.SingleLabel = $singleLabel
+        return $resolution
+    }
+
+    $missingVariants = [Collections.Generic.List[string]]::new()
+    foreach ($variantLabel in $selectedLabels) {
+        foreach ($key in $required) {
+            $variantKey = "${key}_${variantLabel}"
+            if (-not $bindings.ContainsKey($variantKey)) { $missingVariants.Add($variantKey) }
+        }
+    }
+    if ($missingVariants.Count -gt 0) {
+        throw "Selected provider groups must cover every referenced key in ${BindingsFile} [$HostSection]; missing: $($missingVariants -join ', ')"
+    }
+
+    $seenValues = [hashtable]::new([StringComparer]::Ordinal)
+    if ($defaultSelected) {
+        foreach ($key in $required) {
+            $binding = $bindings[$key]
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$key)"
+            $seen = $key + "`t" + [string]$binding.Value
+            if ($seenValues.ContainsKey($seen)) { throw "Duplicate model binding value in ${BindingsFile} [$HostSection]" }
+            $seenValues[$seen] = $true
+        }
+    }
+    foreach ($variantLabel in $selectedLabels) {
+        foreach ($key in $required) {
+            $variantKey = "${key}_${variantLabel}"
+            $binding = $bindings[$variantKey]
+            Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$variantKey)"
+            $seen = $key + "`t" + [string]$binding.Value
+            if ($seenValues.ContainsKey($seen)) { throw "Duplicate model binding value in ${BindingsFile} [$HostSection]" }
+            $seenValues[$seen] = $true
+            $variantModels[$key + "`t" + $variantLabel] = [string]$binding.Value
+        }
+        $labels.Add($variantLabel)
+    }
+
+    foreach ($role in $hostTable.roles) {
+        if ($role.Contains('localKey')) {
+            $key = [string]$role.localKey
+            $binding = $bindings[$key]
+            # 只校验被选中组：默认组未选中时其角色不渲染，只保留值供副本标注使用。
+            if ($defaultSelected) {
+                Assert-ModelBindingValue $HostSection ([string]$binding.Value) "${BindingsFile}:$($binding.Line) ($HostSection/$key)"
+            }
+            $role['model'] = [string]$binding.Value
+            # 多组安装但未选中默认组时，变体化角色只在 label 副本中渲染。
+            if (-not $defaultSelected) { $role['skip'] = $true }
+        }
+    }
+    return $resolution
+}
+
+function Expand-ModelVariants([hashtable]$Preset, [string]$HostSection, [hashtable]$Resolution) {
+    if ($Resolution.Labels.Count -eq 0) { return }
+    $hostTable = $Preset.sections[$HostSection]
+    $roles = $hostTable.roles
+    foreach ($role in $roles) {
+        if (-not $role.Contains('localKey')) { continue }
+        $model = if ($role.Contains('model')) { [string]$role.model } else { '' }
+        $origDescription = if ($role.Contains('description')) { [string]$role.description } else { '' }
+        $origSkillDesc = if ($role.Contains('skill_desc')) { [string]$role.skill_desc } else { $origDescription }
+        $role['__origDescription'] = $origDescription
+        $role['__origSkillDesc'] = $origSkillDesc
+        if ($role.Contains('description')) { $role['description'] = $origDescription + "（model: $model）" }
+        $role['skill_desc'] = $origSkillDesc + "（model: $model）"
+    }
+    $baseRoles = @($roles)
+    $variantIds = [hashtable]::new([StringComparer]::Ordinal)
+    foreach ($role in $baseRoles) {
+        if ($role.Contains('localKey')) {
+            $id = if ($role.Contains('id')) { [string]$role.id } else { '' }
+            if ($id.Length -gt 0) { $variantIds[$id] = $true }
+        }
+    }
+    foreach ($label in $Resolution.Labels) {
+        foreach ($role in $baseRoles) {
+            if (-not $role.Contains('localKey')) { continue }
+            $key = [string]$role.localKey
+            $lookup = $key + "`t" + $label
+            if (-not $Resolution.Models.ContainsKey($lookup)) {
+                throw "Missing model variant in $($Resolution.File) [$HostSection]: ${key}_${label}"
+            }
+            $model = [string]$Resolution.Models[$lookup]
+            $baseId = if ($role.Contains('id')) { [string]$role.id } else { '' }
+            $baseName = if ($role.Contains('name')) { [string]$role.name } else { '' }
+            if ($baseId.Length -eq 0 -or $baseName.Length -eq 0) { continue }
+            $clone = $role.Clone()
+            if ($clone.Contains('skip')) { $clone.Remove('skip') }
+            $clone['id'] = $baseId + '_' + $label
+            $clone['name'] = $baseName + '_' + $label
+            $clone['model'] = $model
+            $clone['body'] = if ($role.Contains('body')) { [string]$role.body } else { $baseId + '.md' }
+            $clone['refSuffix'] = '_' + $label
+            $clone['refVariantIds'] = $variantIds
+            if ($role.Contains('description')) { $clone['description'] = [string]$role.__origDescription + "（model: $model）" }
+            $clone['skill_desc'] = [string]$role.__origSkillDesc + "（model: $model）"
+            $roles.Add($clone)
+        }
+    }
+}
 
 function ConvertTo-SafeQuoted([string]$Value) {
     return $Value.Replace('\', '\\').Replace('"', '\"')
@@ -151,6 +440,7 @@ function Convert-PresetToSkillRoute([hashtable]$Preset, [string]$Section) {
     $hostTable = $Preset.sections[$Section]
     $lines = [Collections.Generic.List[string]]::new()
     foreach ($role in $hostTable.roles) {
+        if ($role.Contains('skip')) { continue }
         $desc = if ($role.Contains('skill_desc')) { [string]$role.skill_desc } else { [string]$role.description }
         $lines.Add('- `' + [string]$role.name + '`：' + $desc)
     }
@@ -165,6 +455,8 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
     $ids = @{}
     $names = @{}
     foreach ($role in $roles) {
+        # 未选中组的角色不渲染，不参与角色名/ID 唯一性校验。
+        if ($role.Contains('skip')) { continue }
         foreach ($required in 'id', 'name', 'description') {
             if (-not $role.Contains($required)) { throw "Preset role in [$Section] missing $required" }
         }
@@ -179,11 +471,15 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
     }
     $nameById = @{}
     foreach ($role in $roles) { $nameById[[string]$role.id] = [string]$role.name }
+    # 默认组未被选中时，其角色不生成文件；固定 model 的角色不得引用这些 id。
+    $skippedIds = @{}
+    foreach ($role in $roles) { if ($role.Contains('skip')) { $skippedIds[[string]$role.id] = $true } }
     $effortMap = @{ basic = 'low'; deep = 'high'; max = 'max' }
     $defaultTools = @('Read', 'Bash', 'WebFetch', 'WebSearch', 'TodoWrite')
     $ignored = [Collections.Generic.List[string]]::new()
     $files = [ordered]@{}
     foreach ($role in $roles) {
+        if ($role.Contains('skip')) { continue }
         $id = [string]$role.id
         $name = [string]$role.name
         $description = [string]$role.description
@@ -195,8 +491,8 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
         if ($role.Contains('model')) { $model = [string]$role.model }
         elseif ($hostTable.Contains('model')) { $model = [string]$hostTable.model }
         if ([string]::IsNullOrWhiteSpace($model)) { throw "Role [$Section]/$id has no model (neither role model nor [$Section] model)" }
-        $effortKey = 'model_reasoning_effort'
-        $foreignEffortKey = 'thoughtLevel'
+        $effortKey = if ($Kind -eq 'md') { 'thoughtLevel' } else { 'model_reasoning_effort' }
+        $foreignEffortKey = if ($Kind -eq 'md') { 'model_reasoning_effort' } else { 'thoughtLevel' }
         $effort = $null
         if ($role.Contains($effortKey)) {
             if ($role.Contains('effort')) { throw "Role [$Section]/$id must not set both effort and $effortKey" }
@@ -217,7 +513,11 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
         $refVariantIds = if ($role.Contains('refVariantIds')) { $role.refVariantIds } else { $null }
         $body = [regex]::Replace($body, '\{\{role:([A-Za-z0-9_-]+)\}\}', { param($match)
             $ref = $match.Groups[1].Value
-            if ($refSuffix.Length -gt 0 -and $null -ne $refVariantIds -and $refVariantIds.ContainsKey($ref)) { $ref = $ref + $refSuffix }
+            if ($refSuffix.Length -gt 0 -and $null -ne $refVariantIds -and $refVariantIds.ContainsKey($ref)) {
+                $ref = $ref + $refSuffix
+            } elseif ($skippedIds.ContainsKey($ref)) {
+                throw "Role [$Section]/$id references role id $ref whose default provider group is not installed; include the default group or remove the reference"
+            }
             if (-not $nameById.ContainsKey($ref)) { throw "Role [$Section]/$id references unknown role id: $ref" }
             $nameById[$ref]
         })
@@ -255,7 +555,7 @@ function Convert-PresetToHostFiles([hashtable]$Preset, [string]$Section, [string
             $files[$name + '.toml'] = ($lines -join "`n") + "`n"
         }
     }
-    return @{ Files = $files; Ignored = $ignored; Count = $roles.Count }
+    return @{ Files = $files; Ignored = $ignored; Count = $files.Count }
 }
 
 function Assert-AgentFile([string]$Path) {
@@ -632,6 +932,7 @@ if ($UpdateRoleManifest) {
 }
 if ([string]::IsNullOrWhiteSpace($externalHome)) { throw 'USERPROFILE is not set' }
 $externalPresetsRoot = Join-Path $externalHome '.ai-vibecode-superpower\presets'
+$modelBindingsFile = Join-Path $externalHome '.ai-vibecode-superpower\model-bindings.toml'
 
 $sourceSystemDocs = Join-Path $root 'shared\docs\system'
 $clientProfiles = [ordered]@{
@@ -722,6 +1023,9 @@ if ($Client -eq 'all') {
 if (-not $clientProfiles.Contains($Client)) { throw "Unknown client: $Client (supported: $(@($clientProfiles.Keys) -join '|')|all)" }
 $profile = $clientProfiles[$Client]
 $label = $profile.Label
+
+# 本仓库不维护 ZCode，provider 组选择没有消费者。
+if (-not [string]::IsNullOrWhiteSpace($Variants)) { throw 'Provider variants are ZCode-only and not supported in this branch' }
 
 $rendered = $null
 $presetData = $null

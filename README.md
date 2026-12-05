@@ -1,8 +1,8 @@
 # ai-vibecode-superpower
 
-> 把 Codex 与 DeepSeek Harness 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
+> 把 Codex 与 DeepSeek（`dsh`） 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
 
-`ai-vibecode-superpower` 是可安装的 Codex / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。两个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。
+`ai-vibecode-superpower` 是可安装的 Codex / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。两个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。ZCode 与 opencode 不在本分支维护。
 
 ## 你真正得到的提升
 
@@ -68,9 +68,11 @@ flowchart LR
 
 ## 快速安装
 
-每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择预设来源（内置/外置）、客户端和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。安装器提供 `codex`、`dsh` 与 `all`（依次装 Codex、dsh）三个入口。
+每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择预设来源（内置/外置）、客户端（`codex` / `dsh` / `all`）和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。
 
-**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设翻译生成的宿主配置。本仓库内置 `gpt`（Codex，13 角色，模型 `gpt-6*` 系列直接写死）。要换模型或混合模型时，复制 `shared/roles/presets/gpt/` 并修改各角色 `model`，详见 [`shared/roles/README.md`](shared/roles/README.md)。预设也可放在仓库外：固定目录 `~/.ai-vibecode-superpower/presets/`，安装时选 External 来源或传 `--external` / `-External`。
+**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设翻译生成的宿主配置。本仓库内置 `gpt`（Codex，14 个角色：luna / terra / sol / astra 四档分工，另含界面设计定案与复审角色），模型为 `gpt-6*` 字面值，开箱即用。
+
+要换模型或混合模型时，复制 `shared/roles/presets/gpt/` 并修改各角色 `model`，详见 [`shared/roles/README.md`](shared/roles/README.md)。预设也可以放在仓库外：固定目录为 `~/.ai-vibecode-superpower/presets/`，安装时选择 External 来源或传 `--external` / `-External`，不会修改仓库。安装交互会先选内置/外置来源，再选客户端，然后只列出支持该客户端的预设并标注默认值。
 
 ### Codex
 
@@ -107,23 +109,11 @@ approvals_reviewer = "auto_review"
 
 [agents]
 max_threads = 1000
-max_depth = 1
+max_depth = 5
 
 [features]
 goals = true
 ```
-
-### DSH
-
-DeepSeek Harness 适配分发全局行为规范与 `orchestrate-model-workflow`（dsh 变体），角色分层用 dsh 模型配置（当前 profile 的 `$DSH_HOME/profiles/<profile>/cordis.patch.yml`，旧版为 `$DSH_HOME/settings.yaml`，默认 home `~/.dsh`；本机参考 `duocai-deepseek` provider）的 `deepseek-v4.1-flash` 模型及其 `reasoningEfforts`（`low` / `high` / `max`）表达；dsh 没有角色文件机制，`agent-toolchain` 因无项目级 MCP 落点而不分发。安装器只探测并提示该模型档与 `reasoningEfforts` 是否已声明，不写入或覆盖。
-
-**macOS 或 Linux**：
-
-```sh
-sh ./install.sh dsh
-```
-
-安装前需已安装 `@deepseek-ai/dsh` 并运行过一次 `dsh web`；安装成功后重启 dsh web。
 
 ## 使用方式与可选能力
 
@@ -139,15 +129,12 @@ sh ./install.sh dsh
 | [`security-audit`](shared/skills/security-audit/SKILL.md) | 源码/配置/供应链及授权范围内的部署、主机与云安全审计；上线前体检、PR 安全审查 | 攻击者视角、外部核实、证据链与覆盖台账；`exhaustive` 模式做多视角穷举。 |
 | [`visual-aesthetics`](shared/skills/visual-aesthetics/SKILL.md) | 视觉呈现是任务目标、改动对象或验收条件时 | 按需求与情境选用审美原理，依据实际呈现检查效果。 |
 
-`orchestrate-model-workflow` 是三宿主共享的单一 skill（[shared/skills/orchestrate-model-workflow](shared/skills/orchestrate-model-workflow/SKILL.md)）；安装时按当前预设注入该宿主的角色清单；dsh 无角色文件，注入的是模型档说明。
-
 例如：“使用 `agent-toolchain` skill 给这个项目接入工具链”，或“使用 `orchestrate-model-workflow` skill 组织这个复杂任务”。工具链接入完成后，普通开发不需要再次触发 `agent-toolchain` skill。
 
 ## 进一步阅读
 
 - [`orchestrate-model-workflow`](shared/skills/orchestrate-model-workflow/SKILL.md)：工作流路由、交接与验收规范。
 - [角色预设与翻译器规范](shared/roles/README.md) / [内置预设](shared/roles/presets/)：角色 schema、翻译规则、内置预设与自定义方法。
-- [DeepSeek（dsh）适配包](dsh-global-config/README.md)：dsh 的模型分层与安装说明。
-- [统一安装器：Windows](install.ps1) / [macOS/Linux](install.sh)（交互选择或指定 `codex` / `dsh` 客户端与预设）。
+- [统一安装器：Windows](install.ps1) / [macOS/Linux](install.sh)（交互选择或指定 `codex` / `dsh` / `all` 客户端与预设）。
 
 问题或建议：QQ群 `1105515344`

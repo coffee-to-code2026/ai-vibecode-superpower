@@ -246,7 +246,7 @@ test('terra write tiers delegate simple writes to the luna_max leaf executor', a
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
   const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 14);
+  assert.equal(lines.length, 15);
   const entries = new Map(lines.map((line) => {
     const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
     assert.ok(match, `invalid preset manifest line: ${line}`);
@@ -333,7 +333,7 @@ test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: 
   await checkRoleBodySynchronization(powerInstaller, ['pwsh.exe', '-NoLogo', '-NoProfile', '-File']);
 });
 
-test('all thirteen gpt preset roles carry model routing fields', async () => {
+test('all fourteen gpt preset roles carry model routing fields', async () => {
   const expectedAllocation = {
     luna_medium: { model: 'gpt-6-luna', nativeEffort: 'medium' },
     luna_high: { model: 'gpt-6-luna', effort: 'deep' },
@@ -347,11 +347,12 @@ test('all thirteen gpt preset roles carry model routing fields', async () => {
     astra_high: { model: 'gpt-6.2-astra', effort: 'deep' },
     astra_xhigh: { model: 'gpt-6.2-astra', nativeEffort: 'xhigh' },
     astra_max: { model: 'gpt-6.2-astra', effort: 'max' },
-    design_high: { model: 'gpt-6.2-sol', effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_high' }
+    design_high: { model: 'gpt-6.2-sol', effort: 'deep', name: 'gpt_6.2_sol_design_high' },
+    design_review_high: { model: 'gpt-6.2-sol', effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_review_high' }
   };
   const text = await readFile(path.join(presetsRoot, 'gpt', 'preset.toml'), 'utf8');
   const blocks = text.split(/\[\[codex\.role\]\]/).slice(1);
-  assert.equal(blocks.length, 13);
+  assert.equal(blocks.length, 14);
   const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
   for (const [id, expected] of Object.entries(expectedAllocation)) {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
@@ -440,17 +441,6 @@ test('workflow preserves safe work and discloses missing review when no subagent
   assert.match(recovery, /独立验收未列为必需项[^。]*其余验收条件均满足[^。]*自查证据[^。]*限制[^。]*交付结果/);
 });
 
-test('workflow routes role variants by the current provider model', async () => {
-  const text = await readFile(skillBase, 'utf8');
-  const selection = markdownSection(text, '角色选择');
-  const recovery = markdownSection(text, '错误与恢复');
-  assert.match(selection, /角色清单行带有 `model: <providerId>\/<modelId>` 标注时/);
-  assert.match(selection, /只选择标注与当前模型完全一致的变体/);
-  assert.match(selection, /没有该标注的清单行不适用本规则/);
-  assert.doesNotMatch(selection, /You are powered by/);
-  assert.match(recovery, /仅在角色清单带 `model:` 标注时/);
-});
-
 test('workflow checks authorization before selecting protected execution', async () => {
   const text = await readFile(skillBase, 'utf8');
   const work = workflowStage(text, 'Work');
@@ -499,29 +489,51 @@ test('every review role answers the checklist attached to the dispatch', async (
   }
 });
 
-test('design roles inherit the full toolset, share one body and the workflow routes interface changes to them', async () => {
-  const body = (await readFile(path.join(sharedBodiesRoot, 'design_high.md'), 'utf8')).replaceAll('\r\n', '\n');
+test('design proposal and review roles have separate duties and task-based routing', async () => {
+  const proposal = (await readFile(path.join(sharedBodiesRoot, 'design_high.md'), 'utf8')).replaceAll('\r\n', '\n');
+  const review = (await readFile(path.join(sharedBodiesRoot, 'design_review_high.md'), 'utf8')).replaceAll('\r\n', '\n');
   for (const preset of ['gpt']) {
     const presetText = await readFile(path.join(presetsRoot, preset, 'preset.toml'), 'utf8');
     const blocks = presetText.split(/\[\[(?:zcode|codex)\.role\]\]/).slice(1);
     const field = (block, key) => block.match(new RegExp(`^${key} = "([^"]*)"`, 'm'))?.[1];
-    const block = blocks.find((candidate) => field(candidate, 'id') === 'design_high');
-    assert.ok(block, `missing design role: ${preset}`);
-    assert.equal(field(block, 'effort'), 'deep', `design role effort mismatch: ${preset}`);
-    assert.match(block, /^readonly = false$/m, `design role must inherit the host toolset: ${preset}`);
-    assert.doesNotMatch(block, /^tools = /m, `design role must not narrow its tools: ${preset}`);
-    assert.match(field(block, 'skill_desc'), /界面渲染有新增或改动时使用，不参与通用取证、复审与写入的回退/, `design role route mismatch: ${preset}`);
-    assert.equal((await readFile(path.join(presetsRoot, preset, 'roles', 'design_high.md'), 'utf8')).replaceAll('\r\n', '\n'), body, `stale design body: ${preset}`);
+    const proposalBlock = blocks.find((candidate) => field(candidate, 'id') === 'design_high');
+    const reviewBlock = blocks.find((candidate) => field(candidate, 'id') === 'design_review_high');
+    assert.ok(proposalBlock, `missing design role: ${preset}`);
+    assert.ok(reviewBlock, `missing design review role: ${preset}`);
+    assert.equal(field(proposalBlock, 'effort'), 'deep', `proposal effort mismatch: ${preset}`);
+    assert.equal(field(reviewBlock, 'effort'), 'deep', `review effort mismatch: ${preset}`);
+    assert.equal(field(proposalBlock, 'model'), field(reviewBlock, 'model'), `model mismatch: ${preset}`);
+    assert.match(proposalBlock, /^readonly = true$/m, `proposal must be readonly: ${preset}`);
+    if (preset === 'gpt') assert.doesNotMatch(proposalBlock, /^tools = /m);
+    else assert.match(proposalBlock, /^tools = \["Read"\]$/m, `proposal tools mismatch: ${preset}`);
+    assert.match(reviewBlock, /^readonly = false$/m, `review must inherit host tools: ${preset}`);
+    assert.doesNotMatch(reviewBlock, /^tools = /m);
+    assert.match(field(proposalBlock, 'skill_desc'), /界面设计定案/);
+    assert.match(field(reviewBlock, 'skill_desc'), /界面设计复审/);
+    for (const [id, body] of [['design_high', proposal], ['design_review_high', review]]) {
+      assert.equal((await readFile(path.join(presetsRoot, preset, 'roles', `${id}.md`), 'utf8')).replaceAll('\r\n', '\n'), body, `stale ${id} body: ${preset}`);
+    }
   }
+  for (const required of ['主任务脚本', '入口', '组件', '视口', '截图']) {
+    assert.ok(proposal.includes(required), `proposal must state: ${required}`);
+  }
+  assert.match(proposal, /每一步的操作与预期可见反馈/);
   for (const required of ['冷看', '任务走查', '清单走查', '没有截图时', 'Unverified', '不编辑项目文件']) {
-    assert.ok(body.includes(required), `design role must state: ${required}`);
+    assert.ok(review.includes(required), `review must state: ${required}`);
   }
-  assert.ok(body.indexOf('冷看') < body.indexOf('任务走查') && body.indexOf('任务走查') < body.indexOf('清单走查'),
+  assert.equal([...review.matchAll(/^\| (?:[1-9]|1[0-2]) \|/gm)].length, 12, 'the review retains all 12 checklist items');
+  assert.match(review, /^1\. 冷看[\s\S]*^2\. 任务走查[\s\S]*^3\. 清单走查/m,
     'design review must run cold look, task walkthrough, then checklist in order');
+  assert.match(review, /逐步对照预期反馈[^。]*实际操作、可见结果和对应截图/);
   const skill = await readFile(skillBase, 'utf8');
-  assert.match(workflowStage(skill, 'Plan'), /界面渲染有新增或改动时[^。]*承担界面设计定案职责的角色/);
-  assert.match(workflowStage(skill, 'Critique'), /界面渲染有新增或改动时[^。]*承担设计复审职责的角色[^。]*截图/);
-  assert.match(workflowStage(skill, 'Critique'), /派发时说明走查环境与可操作的数据范围/, 'design review dispatch must state the walkthrough environment');
+  assert.match(skill, /只做设计时[^。]*定案角色/);
+  assert.match(skill, /只评已有界面时[^。]*复审角色/);
+  assert.match(skill, /新交互流程时[^。]*独立的复审实例/);
+  assert.match(skill, /局部修改按影响验证/);
+  assert.match(skill, /两个界面专职角色[^。]*不参与通用取证、复审与写入的回退/);
+  assert.match(workflowStage(skill, 'Plan'), /主任务脚本[^。]*目标视口和关键状态/);
+  assert.match(workflowStage(skill, 'Critique'), /走查环境与可操作的数据范围/);
+  assert.match(workflowStage(skill, 'Critique'), /截图/);
   assert.match(workflowStage(skill, 'Critique'), /设计复审也不替代通用复审/, 'design review must not replace the general review');
 });
 
@@ -696,11 +708,14 @@ test('PowerShell installer deploys the standalone skill into an isolated nested 
     );
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml')).sort();
-    assert.equal(roleFiles.length, 13);
+    assert.equal(roleFiles.length, 14);
     assert.match(await readFile(path.join(roleDir, 'gpt_6.1_terra_high.toml'), 'utf8'), /^name = "gpt_6\.1_terra_high"$/m);
     const designRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_high.toml'), 'utf8');
-    assert.match(designRole, /^sandbox_mode = "danger-full-access"$/m);
+    assert.match(designRole, /^sandbox_mode = "read-only"$/m);
     assert.match(designRole, /^model_reasoning_effort = "high"$/m);
+    const designReviewRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_review_high.toml'), 'utf8');
+    assert.match(designReviewRole, /^sandbox_mode = "danger-full-access"$/m);
+    assert.match(designReviewRole, /^model_reasoning_effort = "high"$/m);
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
@@ -795,11 +810,19 @@ test('POSIX installer deploys a fresh standalone home without legacy prerequisit
     assert.match(installed, /承担写入职责的角色/);
     assert.match(installed, /承担审核职责的角色/);
     assert.doesNotMatch(installed, /<!-- preset-roles -->/);
+    assert.match(installed, /gpt_6\.2_sol_design_high/);
+    assert.match(installed, /gpt_6\.2_sol_design_review_high/);
     assert.ok(
       await readFile(path.join(codexHome, 'skills', 'orchestrate-model-workflow', 'agents', 'openai.yaml')).then(() => true, () => false),
       'codex skill assets must be installed'
     );
     await assertSharedSkillsDeployed(path.join(codexHome, 'skills'), 'codex');
+    const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
+    assert.equal((await readdir(roleDir)).filter((name) => name.endsWith('.toml')).length, 14);
+    const proposalRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_high.toml'), 'utf8');
+    const reviewRole = await readFile(path.join(roleDir, 'gpt_6.2_sol_design_review_high.toml'), 'utf8');
+    assert.match(proposalRole, /^sandbox_mode = "read-only"$/m);
+    assert.match(reviewRole, /^sandbox_mode = "danger-full-access"$/m);
     const agents = await readFile(path.join(codexHome, 'AGENTS.md'), 'utf8');
     assert.doesNotMatch(agents, /<CODEX_HOME>|\$CODEX_HOME/);
     assert.doesNotMatch(agents, /ZCODE_HOME/);
@@ -1029,7 +1052,7 @@ test('POSIX codex installer installs an external preset from the fixed root', as
     assert.match(result.stdout, /External preset directory:/);
     const roleDir = path.join(codexHome, 'agents', 'ai-vibecode-superpower');
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml'));
-    assert.equal(roleFiles.length, 13);
+    assert.equal(roleFiles.length, 14);
     const firstRole = await readFile(path.join(roleDir, 'gpt_6_luna_high.toml'), 'utf8');
     assert.match(firstRole, /^model = "gpt-6-luna"$/m);
   } finally {
@@ -1073,44 +1096,6 @@ test('merged POSIX installer rejects unknown clients', async (t) => {
   const result = await runResult(shell, ['install.sh', 'unknown-client'], { cwd: repository });
   assert.notEqual(result.code, 0, result.stdout);
   assert.match(result.stdout + '\n' + result.stderr, /Unknown client: unknown-client/);
-});
-
-test('POSIX installer reports a preset role without any model binding', async (t) => {
-  const shell = await findPosixShell();
-  if (!shell) return t.skip('POSIX shell is unavailable');
-  const root = await mkdtemp(path.join(repository, '.preset-bad-model-'));
-  const presetDir = path.join(root, 'preset');
-  try {
-    await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "broken preset"\n\n[codex]\n\n[[codex.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
-    await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-    const result = await runResult(shell, ['install.sh', 'codex', posixHome(presetDir)], {
-      cwd: repository,
-      env: { ...process.env, HOME: posixHome(root), CODEX_HOME: posixHome(path.join(root, 'target')) },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /has no model/i);
-    await assert.rejects(readdir(path.join(root, 'target')), { code: 'ENOENT' });
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test('PowerShell installer rejects a preset role without any model binding', { skip: process.platform !== 'win32' }, async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'preset-bad-model-'));
-  const presetDir = path.join(root, 'myds');
-  try {
-    await mkdir(path.join(presetDir, 'roles'), { recursive: true });
-    await writeFile(path.join(presetDir, 'preset.toml'), 'description = "broken preset"\n\n[zcode]\n\n[[zcode.role]]\nid = "worker"\nname = "my_worker"\ndescription = "worker"\neffort = "max"\nreadonly = false\n');
-    await writeFile(path.join(presetDir, 'roles', 'worker.md'), 'worker body\n');
-    const result = await runResult('pwsh.exe', ['-NoLogo', '-NoProfile', '-File', powerInstaller, '-Client', 'zcode', '-Preset', presetDir], {
-      env: { ...process.env, ZCODE_HOME: path.join(root, 'home') },
-    });
-    assert.notEqual(result.code, 0, result.stdout);
-    assert.match(result.stdout + '\n' + result.stderr, /has no model/i);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });
 
 test('PowerShell installer rejects a preset body referencing an unknown role id', { skip: process.platform !== 'win32' }, async () => {
