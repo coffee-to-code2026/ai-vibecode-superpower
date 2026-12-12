@@ -336,17 +336,17 @@ test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: 
 test('all fourteen gpt preset roles carry model routing fields', async () => {
   const DS = 'tokenfly-bigmodel/deepseek-v4.1-flash';
   const expectedAllocation = {
-    luna_medium: { model: DS, nativeEffort: 'medium', name: 'gpt_6_luna_medium' },
+    luna_medium: { model: DS, nativeEffort: 'low', name: 'gpt_6_luna_medium' },
     luna_high: { model: DS, effort: 'deep', name: 'gpt_6_luna_high' },
-    luna_xhigh: { model: DS, nativeEffort: 'xhigh', name: 'gpt_6_luna_xhigh' },
+    luna_xhigh: { model: DS, nativeEffort: 'max', name: 'gpt_6_luna_xhigh' },
     luna_max: { model: DS, effort: 'max', readonly: 'false', name: 'gpt_6_luna_max' },
     terra_high: { model: DS, effort: 'deep', readonly: 'false', name: 'gpt_6.1_terra_high' },
-    terra_xhigh: { model: DS, nativeEffort: 'xhigh', readonly: 'false', name: 'gpt_6.1_terra_xhigh' },
+    terra_xhigh: { model: DS, nativeEffort: 'max', readonly: 'false', name: 'gpt_6.1_terra_xhigh' },
     terra_max: { model: DS, effort: 'max', readonly: 'false', name: 'gpt_6.1_terra_max' },
     sol_high: { model: DS, effort: 'deep', name: 'gpt_6.2_sol_high' },
-    sol_xhigh: { model: DS, nativeEffort: 'xhigh', name: 'gpt_6.2_sol_xhigh' },
+    sol_xhigh: { model: DS, nativeEffort: 'max', name: 'gpt_6.2_sol_xhigh' },
     astra_high: { model: DS, effort: 'deep', name: 'gpt_6.3_astra_high' },
-    astra_xhigh: { model: DS, nativeEffort: 'xhigh', name: 'gpt_6.3_astra_xhigh' },
+    astra_xhigh: { model: DS, nativeEffort: 'max', name: 'gpt_6.3_astra_xhigh' },
     astra_max: { model: DS, effort: 'max', name: 'gpt_6.3_astra_max' },
     design_high: { model: DS, effort: 'deep', name: 'gpt_6.2_sol_design_high' },
     design_review_high: { model: DS, effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_review_high' },

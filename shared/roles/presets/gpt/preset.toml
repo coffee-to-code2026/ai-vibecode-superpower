@@ -6,7 +6,7 @@ description = "DeepSeek 预设：Codex 14 角色统一绑定 tokenfly-bigmodel/d
 id = "luna_medium"
 name = "gpt_6_luna_medium"
 description = "只读 Luna/medium 轻量扫描与快速定位角色。"
-model_reasoning_effort = "medium"
+model_reasoning_effort = "low"
 readonly = true
 model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 
@@ -22,7 +22,7 @@ model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 id = "luna_xhigh"
 name = "gpt_6_luna_xhigh"
 description = "只读 Luna/xhigh 深入取证与复杂预审角色。"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "max"
 readonly = true
 model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 
@@ -46,7 +46,7 @@ model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 id = "terra_xhigh"
 name = "gpt_6.1_terra_xhigh"
 description = "Terra/xhigh 高复杂度契约写入角色。"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "max"
 readonly = false
 model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 
@@ -70,7 +70,7 @@ model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 id = "sol_xhigh"
 name = "gpt_6.2_sol_xhigh"
 description = "只读 Sol/xhigh 有界技术定案与常规复审角色。"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "max"
 readonly = true
 model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 
@@ -86,7 +86,7 @@ model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 id = "astra_xhigh"
 name = "gpt_6.3_astra_xhigh"
 description = "只读 Astra/xhigh 未解根因与升级调查角色。"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "max"
 readonly = true
 model = "tokenfly-bigmodel/deepseek-v4.1-flash"
 
