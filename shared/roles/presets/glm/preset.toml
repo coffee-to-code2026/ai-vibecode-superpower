@@ -1,0 +1,70 @@
+# GLM 预设：ZCode 7 角色绑定 GLM-5.3-Flash / GLM-5.4。
+# ZCode 的 providerId/modelId 随账号与套餐变化，预设只写 local:<key>；
+# 安装时从 ~/.ai-vibecode-superpower/model-bindings.toml 的 [zcode] 小节解析实际值。
+description = "GLM 预设：ZCode 7 角色绑定 GLM-5.3-Flash / GLM-5.4。"
+
+[zcode]
+model = "local:glm_flash"
+
+[[zcode.role]]
+id = "flash_low"
+name = "glm_5.3_flash_low"
+description = "只读常规取证与实施后预审。"
+effort = "basic"
+readonly = true
+color = "cyan"
+
+[[zcode.role]]
+id = "flash_high"
+name = "glm_5.3_flash_high"
+description = "只读深度取证与复杂预审。"
+effort = "deep"
+readonly = true
+color = "cyan"
+
+[[zcode.role]]
+id = "flash_max"
+name = "glm_5.3_flash_max"
+description = "写代码主力：受控契约执行、受保护写入、共享状态处理与集成。"
+effort = "max"
+readonly = false
+color = "green"
+
+[[zcode.role]]
+id = "review_high"
+name = "glm_5.4_high"
+description = "只读有界技术定案与常规复审（审核主力）。"
+effort = "deep"
+readonly = true
+color = "purple"
+model = "local:glm_main"
+
+[[zcode.role]]
+id = "review_max"
+name = "glm_5.4_max"
+description = "只读最高强度独立复审与最终升级验收（终审）。"
+effort = "max"
+readonly = true
+color = "orange"
+model = "local:glm_main"
+
+[[zcode.role]]
+id = "design_high"
+name = "glm_5.4_design_high"
+description = "界面设计定案：依据项目规范和既有页面确定结构、组件、用户操作路径与验收状态。"
+skill_desc = "界面设计定案；按任务需要在实现前确定结构、组件与用户操作路径。"
+effort = "deep"
+readonly = true
+tools = ["Read"]
+color = "pink"
+model = "local:glm_main"
+
+[[zcode.role]]
+id = "design_review_high"
+name = "glm_5.4_design_review_high"
+description = "界面设计复审：按用户操作路径走查实际页面，以截图和缺陷清单报告问题及修改方向。"
+skill_desc = "界面设计复审；按任务需要走查实际界面并检查截图，不承担界面实现。"
+effort = "deep"
+readonly = false
+color = "pink"
+model = "local:glm_main"

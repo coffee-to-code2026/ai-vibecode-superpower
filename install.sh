@@ -216,7 +216,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            printf '%s\n' 'Usage: sh install.sh [--external] <codex|dsh|all> [preset]'
+            printf '%s\n' 'Usage: sh install.sh [--external] [--variants all|default|<label>[,<label>...]] <codex|zcode|dsh|all> [preset]'
             exit 0
             ;;
         --)
@@ -286,32 +286,35 @@ fi
 client=$positional_client
 if [ -z "$client" ]; then
     if [ -t 0 ]; then
-        printf '%s\n' 'Select the client to install:' '  1) Codex' '  2) DSH' '  3) All'
+        printf '%s\n' 'Select the client to install:' '  1) Codex' '  2) ZCode' '  3) DSH' '  4) All'
         printf 'Enter number or name (q to quit): '
         read -r client_choice
         case "$client_choice" in
             1|[cC]odex) client=codex ;;
-            2|[dD][sS][hH]) client=dsh ;;
-            3|[aA][lL][lL]) client=all ;;
+            2|[zZ][cC]ode) client=zcode ;;
+            3|[dD][sS][hH]) client=dsh ;;
+            4|[aA][lL][lL]) client=all ;;
             [qQ]) exit 0 ;;
             *) die "Invalid selection: $client_choice" ;;
         esac
     else
-        die 'No client specified. Usage: sh install.sh <codex|dsh|all> [preset] [--external]'
+        die 'No client specified. Usage: sh install.sh <codex|zcode|dsh|all> [preset] [--external]'
     fi
 fi
 case "$client" in
     [cC]odex) client=codex ;;
+    [zZ][cC]ode) client=zcode ;;
     [dD][sS][hH]) client=dsh ;;
     [aA][lL][lL]) client=all ;;
-    *) die "Unknown client: $client (supported: codex|dsh|all)" ;;
+    *) die "Unknown client: $client (supported: codex|zcode|dsh|all)" ;;
 esac
 
 # 本仓库只维护 Codex 与 dsh：all 按顺序事务安装，任一失败立即停止。
 if [ "$client" = all ]; then
-    for all_client in codex dsh; do
+    for all_client in codex zcode dsh; do
         case "$all_client" in
             codex) all_preset=gpt ;;
+            zcode) all_preset=ds ;;
             *) all_preset= ;;
         esac
         printf '\n=== installing %s ===\n' "$all_client"
@@ -350,6 +353,22 @@ case "$client" in
         skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
         has_config=1
         ;;
+    zcode)
+        client_label=ZCode
+        home_env=ZCODE_HOME
+        default_home=.zcode
+        role_kind=md
+        roles_install=flat
+        roles_dir_name=agents
+        config_mode=none
+        host_section=zcode
+        default_preset=ds
+        placeholder=ZCODE_HOME
+        source_instructions=$script_dir/shared/global-instructions.md
+        source_docs=$script_dir/zcode-global-config/docs
+        skill_assets_dir=
+        skill_specs='agent-toolchain:shared project-doc-planner:shared visual-aesthetics:shared deep-dive-review:shared orchestrate-model-workflow:shared test-strategy:shared security-audit:shared'
+        ;;
     dsh)
         client_label=dsh
         home_env=DSH_HOME
@@ -368,9 +387,14 @@ case "$client" in
         ;;
 esac
 
-# 本仓库不维护 ZCode，provider 组选择没有消费者。
-if [ "$variants_spec_set" = 1 ]; then
-    die "Provider variants are ZCode-only and not supported in this branch"
+# provider 组选择只服务 ZCode；Codex 只使用精确键，其他取值直接报错。
+if [ "$variants_spec_set" = 1 ] && [ "$host_section" != zcode ]; then
+    for variants_token in $(printf '%s' "$variants_spec" | tr ',' ' '); do
+        case "$variants_token" in
+            all|default) ;;
+            *) die "Provider variants are ZCode-only; --variants accepts all or default" ;;
+        esac
+    done
 fi
 
 skill_source_dir() {
@@ -1344,8 +1368,13 @@ render_preset() {
         if [ -z "$(trim_ws "$r_model")" ]; then
             die "Role [$host_section]/$r_id has no model (neither role model nor [$host_section] model)"
         fi
-        r_effort_key=model_reasoning_effort
-        r_foreign_key=thoughtLevel
+        if [ "$role_kind" = md ]; then
+            r_effort_key=thoughtLevel
+            r_foreign_key=model_reasoning_effort
+        else
+            r_effort_key=model_reasoning_effort
+            r_foreign_key=thoughtLevel
+        fi
         if [ "$(pget "P_R${rridx}_SET_${r_effort_key}")" = 1 ]; then
             if [ "$(pget "P_R${rridx}_SET_effort")" = 1 ]; then
                 die "Role [$host_section]/$r_id must not set both effort and $r_effort_key"
@@ -1412,48 +1441,185 @@ render_preset() {
             }
         ' "$render_dir/body.pre.$rridx" > "$render_dir/body.$rridx"
 
-            if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: tools is not consumed by Codex" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_color")" = 1 ]; then
-                printf '%s\n' "[$host_section]/${r_id}: color is not consumed by Codex" >> "$render_dir/ignored.txt"
-            fi
-            if [ "$(pget "P_R${rridx}_SET_sandbox_mode")" = 1 ]; then
-                r_sandbox=$(pget "P_R${rridx}_sandbox_mode")
-            elif [ "$r_readonly" = true ]; then
-                r_sandbox='read-only'
+            if [ "$role_kind" = md ]; then
+                if [ "$(pget "P_R${rridx}_SET_sandbox_mode")" = 1 ]; then
+                    printf '%s\n' "[$host_section]/${r_id}: sandbox_mode is not consumed by ZCode" >> "$render_dir/ignored.txt"
+                fi
+                if [ "$(pget "P_R${rridx}_SET_model_reasoning_effort")" = 1 ]; then
+                    printf '%s\n' "[$host_section]/${r_id}: model_reasoning_effort is not consumed by ZCode" >> "$render_dir/ignored.txt"
+                fi
+                if [ "$(pget "P_R${rridx}_SET_color")" = 1 ]; then
+                    r_color=$(pget "P_R${rridx}_color")
+                elif [ "$r_readonly" != true ]; then
+                    r_color=green
+                elif [ "$r_effort" = max ]; then
+                    r_color=orange
+                else
+                    r_color=cyan
+                fi
+                r_desc_q=$(escape_quoted_apply "$r_desc"); r_desc_q=${r_desc_q%X}
+                r_model_q=$(escape_quoted_apply "$r_model"); r_model_q=${r_model_q%X}
+                {
+                    printf '%s\n' '---'
+                    printf 'name: %s\n' "$r_name"
+                    printf 'description: "%s"\n' "$r_desc_q"
+                    printf 'model: "%s"\n' "$r_model_q"
+                    printf 'thoughtLevel: %s\n' "$r_effort"
+                    printf 'color: %s\n' "$r_color"
+                    if [ "$r_readonly" = true ]; then
+                        if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
+                            if [ "$(pget "P_R${rridx}_ARR_tools")" != 1 ]; then
+                                die "Role [$host_section]/$r_id: tools must be an array"
+                            fi
+                            r_tools=
+                            r_tool_count=$(pget "P_R${rridx}_ARRN_tools")
+                            rt_j=1
+                            while [ "$rt_j" -le "$r_tool_count" ]; do
+                                rt_elem=$(pget "P_R${rridx}_ELEM_tools_${rt_j}")
+                                if [ -z "$r_tools" ]; then r_tools=$rt_elem; else r_tools="$r_tools, $rt_elem"; fi
+                                rt_j=$((rt_j+1))
+                            done
+                        else
+                            r_tools='Read, Bash, WebFetch, WebSearch, TodoWrite'
+                        fi
+                        printf 'tools: [%s]\n' "$r_tools"
+                    else
+                        if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
+                            die "Role [$host_section]/$r_id must not set tools for a writable role"
+                        fi
+                    fi
+                    printf '%s\n' '---'
+                    printf '%s\n' ''
+                    cat "$render_dir/body.$rridx"
+                    printf '\n'
+                } > "$rd_files/$r_name.md"
+                printf '%s\n' "$r_name.md" >> "$render_dir/names.txt"
             else
-                r_sandbox='danger-full-access'
-            fi
-            r_name_q=$(escape_quoted_apply "$r_name"); r_name_q=${r_name_q%X}
-            r_desc_q=$(escape_quoted_apply "$r_desc"); r_desc_q=${r_desc_q%X}
-            r_model_q=$(escape_quoted_apply "$r_model"); r_model_q=${r_model_q%X}
-            r_effort_q=$(escape_quoted_apply "$r_effort"); r_effort_q=${r_effort_q%X}
-            r_sandbox_q=$(escape_quoted_apply "$r_sandbox"); r_sandbox_q=${r_sandbox_q%X}
-            LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"""/\\"\\"\\"/g' "$render_dir/body.$rridx" > "$render_dir/body.toml.$rridx"
-            {
-                printf 'name = "%s"\n' "$r_name_q"
-                printf 'description = "%s"\n' "$r_desc_q"
-                printf 'developer_instructions = """\n'
-                cat "$render_dir/body.toml.$rridx"
-                printf '\n"""\n'
-                printf 'model = "%s"\n' "$r_model_q"
-                printf 'model_reasoning_effort = "%s"\n' "$r_effort_q"
-                printf 'sandbox_mode = "%s"\n' "$r_sandbox_q"
-            } > "$rd_files/$r_name.toml"
-            printf '%s\n' "$r_name.toml" >> "$render_dir/names.txt"
 
-        if [ "$(pget "P_R${rridx}_SET_skill_desc")" = 1 ]; then
-            r_route_desc=$(pget "P_R${rridx}_skill_desc")
-        else
-            r_route_desc=$r_desc
-        fi
-        printf -- '- `%s`：%s\n' "$r_name" "$r_route_desc" >> "$render_dir/route.txt"
+                if [ "$(pget "P_R${rridx}_SET_tools")" = 1 ]; then
+                    printf '%s\n' "[$host_section]/${r_id}: tools is not consumed by Codex" >> "$render_dir/ignored.txt"
+                fi
+                if [ "$(pget "P_R${rridx}_SET_color")" = 1 ]; then
+                    printf '%s\n' "[$host_section]/${r_id}: color is not consumed by Codex" >> "$render_dir/ignored.txt"
+                fi
+                if [ "$(pget "P_R${rridx}_SET_sandbox_mode")" = 1 ]; then
+                    r_sandbox=$(pget "P_R${rridx}_sandbox_mode")
+                elif [ "$r_readonly" = true ]; then
+                    r_sandbox='read-only'
+                else
+                    r_sandbox='danger-full-access'
+                fi
+                r_name_q=$(escape_quoted_apply "$r_name"); r_name_q=${r_name_q%X}
+                r_desc_q=$(escape_quoted_apply "$r_desc"); r_desc_q=${r_desc_q%X}
+                r_model_q=$(escape_quoted_apply "$r_model"); r_model_q=${r_model_q%X}
+                r_effort_q=$(escape_quoted_apply "$r_effort"); r_effort_q=${r_effort_q%X}
+                r_sandbox_q=$(escape_quoted_apply "$r_sandbox"); r_sandbox_q=${r_sandbox_q%X}
+                LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"""/\\"\\"\\"/g' "$render_dir/body.$rridx" > "$render_dir/body.toml.$rridx"
+                {
+                    printf 'name = "%s"\n' "$r_name_q"
+                    printf 'description = "%s"\n' "$r_desc_q"
+                    printf 'developer_instructions = """\n'
+                    cat "$render_dir/body.toml.$rridx"
+                    printf '\n"""\n'
+                    printf 'model = "%s"\n' "$r_model_q"
+                    printf 'model_reasoning_effort = "%s"\n' "$r_effort_q"
+                    printf 'sandbox_mode = "%s"\n' "$r_sandbox_q"
+                } > "$rd_files/$r_name.toml"
+                printf '%s\n' "$r_name.toml" >> "$render_dir/names.txt"
+
+            if [ "$(pget "P_R${rridx}_SET_skill_desc")" = 1 ]; then
+                r_route_desc=$(pget "P_R${rridx}_skill_desc")
+            else
+                r_route_desc=$r_desc
+            fi
+            printf -- '- `%s`：%s\n' "$r_name" "$r_route_desc" >> "$render_dir/route.txt"
+            fi
     done < "$render_dir/section-roles.txt"
 
     ROLE_COUNT_OUT=$section_role_count
 }
 
+
+
+
+assert_agent_file() {
+    af_path=$1
+    af_name=${af_path##*/}
+    af_stem=${af_name%.md}
+    awk -v stem="$af_stem" -v fname="$af_name" '
+        { sub(/\r$/, "") }
+        NR == 1 { if ($0 != "---") { err = 1; exit 1 } in_fm = 1; next }
+        in_fm && $0 == "---" { terminated = 1; exit 0 }
+        in_fm && /^(name|description|model|thoughtLevel)[[:space:]]*:/ {
+            key = $0
+            sub(/[[:space:]]*:.*$/, "", key)
+            seen[key]++
+            if (key == "name") {
+                value = $0
+                sub(/^[^:]*:[[:space:]]*/, "", value)
+                gsub(/^"|"$/, "", value)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+                fm_name = value
+            }
+        }
+        END {
+            if (err) { printf "Agent frontmatter missing: %s\n", fname > "/dev/stderr"; exit 1 }
+            if (!terminated) { printf "Agent frontmatter unterminated: %s\n", fname > "/dev/stderr"; exit 1 }
+            bad = 0
+            split("name description model thoughtLevel", required, " ")
+            for (i = 1; i <= 4; i++) {
+                if (seen[required[i]] != 1) { printf "Agent field missing or repeated: %s/%s\n", fname, required[i] > "/dev/stderr"; bad = 1 }
+            }
+            if (fm_name != stem) { printf "Agent name mismatch: %s/%s\n", fname, fm_name > "/dev/stderr"; bad = 1 }
+            exit bad ? 1 : 0
+        }
+    ' "$af_path"
+}
+
+
+assert_agent_structure() {
+    as_dir=$1
+    as_expected=$2
+    as_count=0
+    for as_file in "$as_dir"/*.md; do
+        if [ -f "$as_file" ]; then as_count=$((as_count+1)); fi
+    done
+    if [ "$as_count" -ne "$as_expected" ]; then
+        die "Expected $as_expected managed agent files, found $as_count: $as_dir"
+    fi
+    for as_file in "$as_dir"/*.md; do
+        if [ -f "$as_file" ]; then
+            assert_agent_file "$as_file" || die "Invalid agent profile: ${as_file##*/}"
+        fi
+    done
+}
+
+
+# legacy 子目录探测：结构校验通过且文件名单与渲染产物一致时返回 0，允许在 if 条件上下文安全失败。
+legacy_dir_matches_render() {
+    lr_dir=$1
+    lr_count=0
+    for lr_file in "$lr_dir"/*.md; do
+        if [ -f "$lr_file" ]; then lr_count=$((lr_count+1)); fi
+    done
+    if [ "$lr_count" -ne "$role_count" ]; then return 1; fi
+    for lr_file in "$lr_dir"/*.md; do
+        if [ -f "$lr_file" ]; then
+            assert_agent_file "$lr_file" || return 1
+        fi
+    done
+    lr_actual=
+    for lr_file in "$lr_dir"/*.md; do
+        if [ -f "$lr_file" ]; then
+            lr_actual="$lr_actual${lr_file##*/}
+"
+        fi
+    done
+    lr_actual=$(printf '%s' "$lr_actual" | LC_ALL=C sort)
+    lr_expected=$(LC_ALL=C sort "$render_dir/names.txt")
+    [ "$lr_actual" = "$lr_expected" ] || return 1
+    return 0
+}
 
 
 assert_toml_structure() {
@@ -1877,6 +2043,35 @@ done
 if [ "$roles_install" = directory ]; then
     assert_target "$client_home/agents/ai-vibecode-superpower" directory || die "Unsafe install target: $client_home/agents/ai-vibecode-superpower"
 fi
+legacy_agents_dir=$client_home/agents/ai-vibecode-superpower
+legacy_agents_managed=0
+if [ "$roles_install" = flat ] && [ -d "$legacy_agents_dir" ]; then
+    if legacy_dir_matches_render "$legacy_agents_dir"; then
+        assert_target "$legacy_agents_dir" directory || die "Unsafe install target: $legacy_agents_dir"
+        legacy_agents_managed=1
+    else
+        printf '%s\n' "Warning: legacy managed agent directory does not match the preset; left untouched: $legacy_agents_dir" >&2
+    fi
+fi
+managed_list=$client_home/agents/.ai-vibecode-superpower.managed
+stale_list=$render_dir/stale.txt
+: > "$stale_list"
+if [ "$roles_install" = flat ] && [ -f "$managed_list" ]; then
+    while IFS= read -r managed_name || [ -n "$managed_name" ]; do
+        managed_name=$(trim_ws "$managed_name")
+        [ -n "$managed_name" ] || continue
+        printf '%s\n' "$managed_name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*\.md$' || continue
+        path_exists "$client_home/agents/$managed_name" || continue
+        LC_ALL=C grep -Fqx -- "$managed_name" "$render_dir/names.txt" && continue
+        printf '%s\n' "$managed_name" >> "$stale_list"
+    done < "$managed_list"
+fi
+if [ "$roles_install" = flat ]; then
+    while IFS= read -r stale_name || [ -n "$stale_name" ]; do
+        [ -n "$stale_name" ] || continue
+        assert_target "$client_home/agents/$stale_name" file || die "Unsafe install target: $client_home/agents/$stale_name"
+    done < "$stale_list"
+fi
 if [ "$has_config" -eq 1 ]; then
     assert_target "$client_home/config.toml" file || die "Unsafe install target: $client_home/config.toml"
 fi
@@ -1981,7 +2176,13 @@ mkdir -p -- "$stage_dir/state/backed-up" "$stage_dir/state/install-started" "$st
 cp "$source_instructions" "$stage_dir/AGENTS.md"
 cp -R "$source_docs" "$stage_dir/docs"
 cp -R "$source_system_docs" "$stage_dir/docs/system"
-if [ "$roles_install" = directory ]; then
+if [ "$roles_install" = flat ]; then
+    while IFS= read -r rendered_name || [ -n "$rendered_name" ]; do
+        [ -n "$rendered_name" ] || continue
+        cp -- "$render_dir/files/$rendered_name" "$stage_dir/agents/$rendered_name"
+    done < "$render_dir/names.txt"
+    LC_ALL=C sort "$render_dir/names.txt" > "$stage_dir/agents/.ai-vibecode-superpower.managed"
+elif [ "$roles_install" = directory ]; then
     mkdir -p -- "$stage_dir/agents/ai-vibecode-superpower"
     while IFS= read -r rendered_name || [ -n "$rendered_name" ]; do
         [ -n "$rendered_name" ] || continue
@@ -2037,7 +2238,9 @@ if [ "$has_config" -eq 1 ]; then
     mv "$stage_dir/merged-config.toml" "$stage_dir/config.toml"
     assert_safe_toml_merge_input "$stage_dir/config.toml"
 fi
-if [ "$roles_install" = directory ]; then
+if [ "$roles_install" = flat ]; then
+    assert_agent_structure "$stage_dir/agents" "$role_count"
+elif [ "$roles_install" = directory ]; then
     assert_toml_structure "$stage_dir/agents/ai-vibecode-superpower" "$role_count"
 fi
 escaped_home=$(printf '%s' "$client_home" | sed 's/[\\&|]/\\&/g')
@@ -2063,7 +2266,18 @@ manifest=$stage_dir/targets.tsv
 printf 'AGENTS.md\t%s\t%s\tfile\treplace\n' "$client_home/AGENTS.md" "$stage_dir/AGENTS.md" > "$manifest"
 [ "$has_config" -eq 1 ] && printf 'config.toml\t%s\t%s\tfile\treplace\n' "$client_home/config.toml" "$stage_dir/config.toml" >> "$manifest"
 printf 'docs\t%s\t%s\tdirectory\treplace\n' "$client_home/docs" "$stage_dir/docs" >> "$manifest"
-if [ "$roles_install" = directory ]; then
+if [ "$roles_install" = flat ]; then
+    while IFS= read -r agent_name || [ -n "$agent_name" ]; do
+        [ -n "$agent_name" ] || continue
+        printf 'agents/%s\t%s\t%s\tfile\treplace\n' "$agent_name" "$client_home/agents/$agent_name" "$stage_dir/agents/$agent_name" >> "$manifest"
+    done < "$render_dir/names.txt"
+    while IFS= read -r stale_name || [ -n "$stale_name" ]; do
+        [ -n "$stale_name" ] || continue
+        printf 'agents/%s\t%s\t-\tfile\tbackup-remove\n' "$stale_name" "$client_home/agents/$stale_name" >> "$manifest"
+    done < "$stale_list"
+    printf 'agents/.ai-vibecode-superpower.managed\t%s\t%s\tfile\treplace\n' "$managed_list" "$stage_dir/agents/.ai-vibecode-superpower.managed" >> "$manifest"
+    [ "$legacy_agents_managed" -eq 1 ] && printf 'agents/ai-vibecode-superpower\t%s\t-\tdirectory\tbackup-remove\n' "$legacy_agents_dir" >> "$manifest"
+elif [ "$roles_install" = directory ]; then
     printf 'agents/ai-vibecode-superpower\t%s\t%s\tdirectory\treplace\n' "$client_home/agents/ai-vibecode-superpower" "$stage_dir/agents/ai-vibecode-superpower" >> "$manifest"
 fi
 for skill_spec in $skill_specs; do printf 'skills/%s\t%s\t%s\tdirectory\treplace\n' "${skill_spec%%:*}" "$client_home/skills/${skill_spec%%:*}" "$stage_dir/skills/${skill_spec%%:*}" >> "$manifest"; done
@@ -2101,7 +2315,16 @@ while IFS="$(printf '\t')" read -r target_name target_path candidate_path target
         fi
     fi
 done < "$manifest"
-if [ "$roles_install" = directory ]; then
+if [ "$roles_install" = flat ]; then
+    # 平铺目录含用户自建文件：只核对渲染名单内的文件存在且结构合法，不按目录计数。
+    while IFS= read -r installed_name || [ -n "$installed_name" ]; do
+        [ -n "$installed_name" ] || continue
+        if [ ! -f "$client_home/agents/$installed_name" ]; then
+            die "Managed agent file missing: $client_home/agents/$installed_name"
+        fi
+        assert_agent_file "$client_home/agents/$installed_name" || die "Invalid agent profile: $installed_name"
+    done < "$render_dir/names.txt"
+elif [ "$roles_install" = directory ]; then
     assert_toml_structure "$client_home/agents/ai-vibecode-superpower" "$role_count"
 fi
 if [ -s "$render_dir/ignored.txt" ]; then
@@ -2125,6 +2348,9 @@ if [ "$roles_install" = none ]; then
     printf '%s\n' 'Standalone skills installed.' "Restart $client_label to load the new configuration and skills."
 else
     printf '%s\n' "Preset '$preset_display_name' rendered $role_count roles." 'Standalone skills and managed agent roles installed.' "Restart $client_label to load the new configuration and skills."
+fi
+if [ "$client" = zcode ]; then
+    printf '%s\n' 'Unmanaged ZCode state (cli/, v2/, plugins, other skills and agents) was not modified.'
 fi
 if [ "$client" = dsh ]; then
     printf '%s\n' 'Unmanaged DSH state (settings.yaml, profiles, cli/, plugins and other skills) was not modified.'

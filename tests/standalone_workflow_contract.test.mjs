@@ -246,7 +246,7 @@ test('terra write tiers delegate simple writes to the luna_max leaf executor', a
 
 test('the preset manifest covers every source file of all built-in presets', async () => {
   const lines = (await readFile(presetManifest, 'utf8')).trim().split(/\r?\n/);
-  assert.equal(lines.length, 15);
+  assert.equal(lines.length, 29);
   const entries = new Map(lines.map((line) => {
     const match = line.trim().match(/^([0-9a-f]{64}) {2}([^\s]+)$/);
     assert.ok(match, `invalid preset manifest line: ${line}`);
@@ -603,9 +603,9 @@ test('test strategy skill references resolve and installers register it', async 
     assert.doesNotMatch(content, /Codex|ZCode|CODEX_HOME|ZCODE_HOME/, `reference must stay host-agnostic: ${ref}`);
   }
   const posixText = await readFile(posixInstaller, 'utf8');
-  assert.equal((posixText.match(/test-strategy:shared/g) ?? []).length, 2, 'both install.sh client profiles must register test-strategy');
+  assert.equal((posixText.match(/test-strategy:shared/g) ?? []).length, 3, 'all install.sh client profiles must register test-strategy');
   const powerText = await readFile(powerInstaller, 'utf8');
-  assert.equal((powerText.match(/Name = 'test-strategy'/g) ?? []).length, 2, 'both install.ps1 client profiles must register test-strategy');
+  assert.equal((powerText.match(/Name = 'test-strategy'/g) ?? []).length, 3, 'all install.ps1 client profiles must register test-strategy');
 });
 
 test('security audit skill is guidance-first, attacker-oriented, and evidence-gated', async () => {
@@ -643,9 +643,9 @@ test('security audit skill is guidance-first, attacker-oriented, and evidence-ga
   assert.match(sweep, /连续两轮/);
   assert.match(sweep, /deep-dive-review[^\n]*只读、只出报告[^\n]*不沿用其自主修复语义/);
   const posixText = await readFile(posixInstaller, 'utf8');
-  assert.equal((posixText.match(/security-audit:shared/g) ?? []).length, 2, 'both install.sh client profiles must register security-audit');
+  assert.equal((posixText.match(/security-audit:shared/g) ?? []).length, 3, 'all install.sh client profiles must register security-audit');
   const powerText = await readFile(powerInstaller, 'utf8');
-  assert.equal((powerText.match(/Name = 'security-audit'/g) ?? []).length, 2, 'both install.ps1 client profiles must register security-audit');
+  assert.equal((powerText.match(/Name = 'security-audit'/g) ?? []).length, 3, 'all install.ps1 client profiles must register security-audit');
   const asset = await readFile(path.join(repository, 'codex-global-config', 'skill-assets', 'security-audit', 'agents', 'openai.yaml'), 'utf8');
   assert.match(asset, /display_name:/);
   assert.match(asset, /default_prompt:.*\$security-audit/);
@@ -1089,7 +1089,7 @@ test('merged POSIX installer requires an explicit client when stdin is not inter
   if (!shell) return t.skip('POSIX shell is unavailable');
   const result = await runResult(shell, ['install.sh'], { cwd: repository });
   assert.notEqual(result.code, 0, result.stdout);
-  assert.match(result.stdout + '\n' + result.stderr, /No client specified\. Usage: sh install\.sh <codex\|dsh\|all>/);
+  assert.match(result.stdout + '\n' + result.stderr, /No client specified\. Usage: sh install\.sh <codex\|zcode\|dsh\|all>/);
 });
 
 test('merged POSIX installer rejects unknown clients', async (t) => {

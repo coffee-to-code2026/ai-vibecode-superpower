@@ -2,7 +2,7 @@
 
 > 把 Codex 与 DeepSeek（`dsh`） 从“单次对话工具”升级为一套面向复杂开发的工程协作系统：**更快推进、更强判断、更少浪费**。
 
-`ai-vibecode-superpower` 是可安装的 Codex / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。两个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。ZCode 与 opencode 不在本分支维护。
+`ai-vibecode-superpower` 是可安装的 Codex / ZCode / DeepSeek 配置包。它为复杂开发建立可追溯的取证、执行、验证与独立复查闭环；小任务仍然保持直接、轻量，不为工作流而工作流。三个宿主共享同一套平台文档、全局指令、工作流 skill 与角色预设；只有 docs、config 与 Codex 技能资产等客户端资源由各自目录维护。opencode 不在本分支维护。
 
 ## 你真正得到的提升
 

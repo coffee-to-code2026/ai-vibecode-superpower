@@ -1,6 +1,6 @@
 # ai-vibecode-superpower
 
-本仓库维护可安装的 Codex 与 DeepSeek（`dsh`）全局配置、agent role 与 standalone skills；共享平台文档、skills、角色预设与行为规范放在 `shared/`。ZCode 与 opencode 不在本分支维护。项目级约定只在本文件说明；运行时全局行为不在此复制。
+本仓库维护可安装的 Codex、ZCode 与 DeepSeek（`dsh`）全局配置、agent role 与 standalone skills；共享平台文档、skills、角色预设与行为规范放在 `shared/`。opencode 不在本分支维护。项目级约定只在本文件说明；运行时全局行为不在此复制。
 
 ## 提示词与文档写作
 
@@ -20,7 +20,7 @@
 
 ## 权威来源
 
-- Codex 与 dsh 共用[全局行为规范](shared/global-instructions.md)、[系统命令索引](shared/docs/system/README.md)和 [skills](shared/skills/)。安装器将全局规范中的 `<GLOBAL_HOME>` 展开为目标 home。
+- Codex、ZCode 与 dsh 共用[全局行为规范](shared/global-instructions.md)、[系统命令索引](shared/docs/system/README.md)和 [skills](shared/skills/)。安装器将全局规范中的 `<GLOBAL_HOME>` 展开为目标 home。
 - 工作流路由、交接与验收见[工作流 skill](shared/skills/orchestrate-model-workflow/SKILL.md)。Codex 专属技能资产在 [skill-assets/](codex-global-config/skill-assets/)。
 - 各预设的模型绑定和专有正文在[预设目录](shared/roles/presets/)，跨预设共用的正文在[共享角色正文](shared/roles/bodies/)。schema、同步方式与宿主翻译见[角色规范](shared/roles/README.md)。
 - 安装参数与合并行为以 [Windows 安装器](install.ps1)和 [macOS/Linux 安装器](install.sh)为准。
@@ -35,6 +35,6 @@
 
 ## 修改与验证
 
-1. 内置预设或共享正文变更后，运行 `-UpdateRoleManifest` / `--update-role-manifest` 同步正文并更新 [presets.sha256](shared/roles/presets.sha256)。新增模型方案只需增加预设并更新 manifest。本仓库只有 `gpt` 一个内置预设，14 个角色统一绑定 `冬眠/deepseek-v4.1-flash`，按思考档位分工。
+1. 内置预设或共享正文变更后，运行 `-UpdateRoleManifest` / `--update-role-manifest` 同步正文并更新 [presets.sha256](shared/roles/presets.sha256)。新增模型方案只需增加预设并更新 manifest。本仓库有三个内置预设：`gpt`（Codex，14 角色统一绑定 `冬眠/deepseek-v4.1-flash`）、`ds`（ZCode，5 角色走 `local:ds_flash`）与 `glm`（ZCode，7 角色走 `local:glm_flash` / `local:glm_main`）。
 2. 只有用户要求部署时，运行对应平台的 `install` 脚本并选择目标客户端与预设，核对已安装文件与渲染产物一致。
 3. 保留实际错误和未验证项；不得用未证明兼容的 fallback 隐藏问题。

@@ -109,7 +109,7 @@ function Read-Preset([string]$PresetFile) {
                 $preset.sections[$hostName].roles.Add(@{})
                 $section = @{ Host = $hostName; RoleIndex = $preset.sections[$hostName].roles.Count - 1 }
             } else {
-                if ($table.Value -notin @('codex')) { throw "Unsupported preset table: $trimmed" }
+                if ($table.Value -notin @('zcode', 'codex')) { throw "Unsupported preset table: $trimmed" }
                 if (-not $preset.sections.Contains($table.Value)) { $preset.sections[$table.Value] = @{ roles = [Collections.Generic.List[hashtable]]::new() } }
                 $section = @{ Host = $table.Value; RoleIndex = $null }
             }
@@ -954,6 +954,21 @@ $clientProfiles = [ordered]@{
         )
         SkillAssets = Join-Path $root 'codex-global-config\skill-assets'
     }
+    zcode = @{
+        Label = 'ZCode'; HomeEnv = 'ZCODE_HOME'; DefaultHome = '.zcode'; RoleKind = 'md'; HostSection = 'zcode'; DefaultPreset = 'ds'; Placeholder = 'ZCODE_HOME'
+        RolesInstall = 'flat'; RolesDir = 'agents'; ConfigMode = 'none'
+        Instructions = Join-Path $root 'shared\global-instructions.md'
+        Docs = Join-Path $root 'zcode-global-config\docs'
+        Skills = @(
+            @{ Name = 'agent-toolchain'; Source = (Join-Path $root 'shared\skills\agent-toolchain') },
+            @{ Name = 'project-doc-planner'; Source = (Join-Path $root 'shared\skills\project-doc-planner') },
+            @{ Name = 'visual-aesthetics'; Source = (Join-Path $root 'shared\skills\visual-aesthetics') },
+            @{ Name = 'deep-dive-review'; Source = (Join-Path $root 'shared\skills\deep-dive-review') },
+            @{ Name = 'orchestrate-model-workflow'; Source = (Join-Path $root 'shared\skills\orchestrate-model-workflow') },
+            @{ Name = 'test-strategy'; Source = (Join-Path $root 'shared\skills\test-strategy') },
+            @{ Name = 'security-audit'; Source = (Join-Path $root 'shared\skills\security-audit') }
+        )
+    }
     dsh = @{
         Label = 'dsh'; HomeEnv = 'DSH_HOME'; DefaultHome = '.dsh'; RoleKind = 'none'; HostSection = ''; DefaultPreset = ''; Placeholder = 'DSH_HOME'
         RolesInstall = 'none'; RolesDir = ''; ConfigMode = 'none'
@@ -1007,8 +1022,8 @@ if ([string]::IsNullOrWhiteSpace($Client)) {
 }
 $Client = $Client.Trim().ToLowerInvariant()
 if ($Client -eq 'all') {
-    foreach ($allClient in @('codex', 'dsh')) {
-        $allPreset = switch ($allClient) { 'codex' { 'gpt' } default { $null } }
+    foreach ($allClient in @('codex', 'zcode', 'dsh')) {
+        $allPreset = switch ($allClient) { 'codex' { 'gpt' } 'zcode' { 'ds' } default { $null } }
         Write-Host ''
         Write-Host "=== installing $allClient ==="
         $allArgs = @('-NoLogo', '-NoProfile', '-File', $PSCommandPath, '-Client', $allClient)
@@ -1024,8 +1039,12 @@ if (-not $clientProfiles.Contains($Client)) { throw "Unknown client: $Client (su
 $profile = $clientProfiles[$Client]
 $label = $profile.Label
 
-# 本仓库不维护 ZCode，provider 组选择没有消费者。
-if (-not [string]::IsNullOrWhiteSpace($Variants)) { throw 'Provider variants are ZCode-only and not supported in this branch' }
+# provider 组选择只服务 ZCode；Codex 只使用精确键，其他取值直接报错。
+if (-not [string]::IsNullOrWhiteSpace($Variants) -and $profile.HostSection -cne 'zcode') {
+    foreach ($variantToken in @($Variants -split '[,\s]+' | Where-Object { $_ -ne '' })) {
+        if ($variantToken -cnotin @('all', 'default')) { throw 'Provider variants are ZCode-only; -Variants accepts all or default' }
+    }
+}
 
 $rendered = $null
 $presetData = $null
@@ -1096,6 +1115,8 @@ $isManagedPreset = $presetDir.TrimEnd('\').StartsWith($presetsRoot.TrimEnd('\') 
 if ($isManagedPreset) { Assert-PresetSources $presetsRoot ([IO.Path]::GetFileName($presetDir.TrimEnd('\'))) $presetManifest }
 $presetData = Read-Preset $presetFile
 if (-not $presetData.sections.Contains($profile.HostSection)) { throw "Preset '$presetName' has no [$($profile.HostSection)] section and cannot be installed for $label" }
+$modelResolution = Resolve-ModelBindings $presetData $profile.HostSection $modelBindingsFile $Variants (-not [Console]::IsInputRedirected)
+Expand-ModelVariants $presetData $profile.HostSection $modelResolution
 $rendered = Convert-PresetToHostFiles $presetData $profile.HostSection $profile.RoleKind $presetDir
 $expectedRoleCount = $rendered.Count
 }
@@ -1133,7 +1154,20 @@ $targets = @(
     @{ Name='AGENTS.md'; Target=(Join-Path $homePath 'AGENTS.md'); Candidate=(Join-Path $stage 'AGENTS.md'); Kind='File'; BackedUp=$false; InstallStarted=$false },
     @{ Name='docs'; Target=(Join-Path $homePath 'docs'); Candidate=(Join-Path $stage 'docs'); Kind='Directory'; BackedUp=$false; InstallStarted=$false }
 )
-if ($profile.RolesInstall -eq 'directory') {
+if ($profile.RolesInstall -eq 'flat') {
+    foreach ($agentName in $rendered.Files.Keys) {
+        $targets += @{ Name="agents/$agentName"; Target=(Join-Path $homePath "agents\$agentName"); Candidate=(Join-Path $stage "agents\$agentName"); Kind='File'; BackedUp=$false; InstallStarted=$false }
+    }
+    $managedList = Join-Path $homePath 'agents\.ai-vibecode-superpower.managed'
+    $previousManaged = @()
+    if (Test-Path -LiteralPath $managedList -PathType Leaf) {
+        $previousManaged = @(Get-Content -LiteralPath $managedList -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9][A-Za-z0-9._-]*\.md$' -and (Test-Path -LiteralPath (Join-Path $homePath "agents\$_") -PathType Leaf) })
+    }
+    foreach ($staleName in ($previousManaged | Where-Object { @($rendered.Files.Keys) -notcontains $_ })) {
+        $targets += @{ Name="agents/$staleName"; Target=(Join-Path $homePath "agents\$staleName"); Candidate=$null; Kind='File'; BackedUp=$false; InstallStarted=$false }
+    }
+    $targets += @{ Name='agents/.ai-vibecode-superpower.managed'; Target=$managedList; Candidate=(Join-Path $stage 'agents\.ai-vibecode-superpower.managed'); Kind='File'; BackedUp=$false; InstallStarted=$false }
+} elseif ($profile.RolesInstall -eq 'directory') {
     $targets += @{ Name='agents/ai-vibecode-superpower'; Target=(Join-Path $homePath 'agents\ai-vibecode-superpower'); Candidate=(Join-Path $stage 'agents\ai-vibecode-superpower'); Kind='Directory'; BackedUp=$false; InstallStarted=$false }
 }
 if ($null -ne $existingConfig) {
@@ -1150,15 +1184,16 @@ try {
     Assert-NoReparseChain $homePath
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $stage 'skills') -Force | Out-Null
-    if ($profile.RolesInstall -eq 'directory') { New-Item -ItemType Directory -Path (Join-Path $stage 'agents') -Force | Out-Null }
+    if ($profile.RolesInstall -ne 'none') { New-Item -ItemType Directory -Path (Join-Path $stage 'agents') -Force | Out-Null }
     Copy-Item $profile.Instructions (Join-Path $stage 'AGENTS.md')
     Copy-Item $profile.Docs (Join-Path $stage 'docs') -Recurse
     Copy-Item $sourceSystemDocs (Join-Path $stage 'docs\system') -Recurse
-    $stageAgents = if ($profile.RolesInstall -eq 'none') { $null } else { Join-Path $stage 'agents\ai-vibecode-superpower' }
-    if ($profile.RolesInstall -eq 'directory') {
+    $stageAgents = if ($profile.RolesInstall -eq 'none') { $null } elseif ($profile.RolesInstall -eq 'flat') { Join-Path $stage 'agents' } else { Join-Path $stage 'agents\ai-vibecode-superpower' }
+    if ($profile.RolesInstall -ne 'none') {
         New-Item -ItemType Directory -Path $stageAgents -Force | Out-Null
         foreach ($fileName in $rendered.Files.Keys) { [IO.File]::WriteAllText((Join-Path $stageAgents $fileName), $rendered.Files[$fileName], [Text.UTF8Encoding]::new($false)) }
     }
+    if ($profile.RolesInstall -eq 'flat') { [IO.File]::WriteAllText((Join-Path $stageAgents '.ai-vibecode-superpower.managed'), ((@($rendered.Files.Keys) | Sort-Object) -join "`n") + "`n", [Text.UTF8Encoding]::new($false)) }
     foreach ($skill in $profile.Skills) { Copy-Item $skill.Source (Join-Path $stage 'skills') -Recurse }
     if ($profile.Contains('SkillAssets') -and (Test-Path -LiteralPath $profile.SkillAssets -PathType Container)) {
         foreach ($asset in Get-ChildItem -LiteralPath $profile.SkillAssets -Directory) {
@@ -1205,7 +1240,8 @@ try {
             Move-Item -LiteralPath $target.Candidate -Destination $target.Target
         }
     }
-    if ($profile.RolesInstall -eq 'directory') { Assert-TomlRoleStructure (Join-Path $homePath 'agents\ai-vibecode-superpower') $expectedRoleCount }
+    if ($profile.RolesInstall -eq 'flat') { Assert-AgentFiles (Join-Path $homePath 'agents') @($rendered.Files.Keys) }
+    elseif ($profile.RolesInstall -eq 'directory') { Assert-TomlRoleStructure (Join-Path $homePath 'agents\ai-vibecode-superpower') $expectedRoleCount }
     if ($null -ne $rendered) { foreach ($note in $rendered.Ignored) { Write-Warning "Preset field not consumed: $note" } }
     Write-Host "$label configuration installed in: $homePath"
     if ($profile.RolesInstall -eq 'none') {
