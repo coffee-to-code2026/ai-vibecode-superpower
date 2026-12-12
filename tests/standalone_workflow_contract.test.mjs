@@ -334,7 +334,7 @@ test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: 
 });
 
 test('all fourteen gpt preset roles carry model routing fields', async () => {
-  const DS = 'duocai/deepseek-v4.1-flash';
+  const DS = '冬眠/deepseek-v4.1-flash';
   const expectedAllocation = {
     luna_medium: { model: DS, nativeEffort: 'medium', name: 'gpt_6_luna_medium' },
     luna_high: { model: DS, effort: 'deep', name: 'gpt_6_luna_high' },
@@ -1015,9 +1015,9 @@ test('POSIX external preset menu selects the displayed preset despite a same-nam
     await mkdir(path.dirname(external), { recursive: true });
     await cp(path.join(presetsRoot, 'gpt'), external, { recursive: true });
     const preset = await readFile(path.join(external, 'preset.toml'), 'utf8');
-    await writeFile(path.join(external, 'preset.toml'), preset.replaceAll('duocai/deepseek-v4.1-flash', 'external/model'));
+    await writeFile(path.join(external, 'preset.toml'), preset.replaceAll('冬眠/deepseek-v4.1-flash', 'external/model'));
     await cp(external, cwdPreset, { recursive: true });
-    await writeFile(path.join(cwdPreset, 'preset.toml'), preset.replaceAll('duocai/deepseek-v4.1-flash', 'cwd/model'));
+    await writeFile(path.join(cwdPreset, 'preset.toml'), preset.replaceAll('冬眠/deepseek-v4.1-flash', 'cwd/model'));
     const choices = [['1', 'external/model'], ['same-name', 'external/model'], ['./same-name', 'cwd/model']];
     for (const [index, [choice, expectedModel]] of choices.entries()) {
       const codexHome = path.join(root, `codex-${index}`);
@@ -1056,7 +1056,7 @@ test('POSIX codex installer installs an external preset from the fixed root', as
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml'));
     assert.equal(roleFiles.length, 14);
     const firstRole = await readFile(path.join(roleDir, 'gpt_6_luna_high.toml'), 'utf8');
-    assert.match(firstRole, /^model = "duocai\/deepseek-v4\.1-flash"$/m);
+    assert.match(firstRole, /^model = "冬眠\/deepseek-v4\.1-flash"$/m);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

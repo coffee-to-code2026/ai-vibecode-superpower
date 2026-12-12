@@ -70,7 +70,7 @@ flowchart LR
 
 每个平台一个安装器：`install.ps1`（Windows）与 `install.sh`（macOS/Linux）。直接运行后按提示交互选择预设来源（内置/外置）、客户端（`codex` / `dsh` / `all`）和角色预设，或在命令中直接指定；共享内容由所选客户端的安装流程一并安装，宿主专属内容各装各的。新增客户端需要在两个安装器的客户端注册表中加入一项，并提供该客户端所需的 docs/config 与可选 `skill-assets/`；共享指令与工作流骨架不需要 per-client 副本。
 
-**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设翻译生成的宿主配置。本仓库内置 `gpt`（Codex，14 个角色：luna / terra / sol / astra 四档分工，另含界面设计定案与复审角色），全部角色统一绑定 `duocai/deepseek-v4.1-flash`，靠 `model_reasoning_effort` 档位区分职责深度，开箱即用。
+**角色预设**：agent 角色不是仓库里的固定文件，而是安装时从 `shared/roles/presets/` 下的预设翻译生成的宿主配置。本仓库内置 `gpt`（Codex，14 个角色：luna / terra / sol / astra 四档分工，另含界面设计定案与复审角色），全部角色统一绑定 `冬眠/deepseek-v4.1-flash`，靠 `model_reasoning_effort` 档位区分职责深度，开箱即用。
 
 要换模型或混合模型时，复制 `shared/roles/presets/gpt/` 并修改各角色 `model`，详见 [`shared/roles/README.md`](shared/roles/README.md)。预设也可以放在仓库外：固定目录为 `~/.ai-vibecode-superpower/presets/`，安装时选择 External 来源或传 `--external` / `-External`，不会修改仓库。安装交互会先选内置/外置来源，再选客户端，然后只列出支持该客户端的预设并标注默认值。
 
@@ -101,7 +101,7 @@ sh ./install.sh codex --external codex-local   # 外部预设
 如果配置看起来没有生效（包括在 Codex 运行期间安装的情况），可核对以下配置是否仍存在：
 
 ```toml
-model = "duocai/deepseek-v4.1-flash"
+model = "冬眠/deepseek-v4.1-flash"
 model_reasoning_effort = "high"
 sandbox_mode = "danger-full-access"
 approval_policy = "on-request"
