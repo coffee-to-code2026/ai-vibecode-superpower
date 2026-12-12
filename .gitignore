@@ -1,10 +1,38 @@
+# macOS
 .DS_Store
-.local/
-.codex/
-.idea
-external-projects
-examples
-/.codegraph/
+
+# 编辑器与 IDE
+.idea/
+.vscode/
+
+# 依赖
 node_modules/
-/.zcode/
+
+# 本机私有层与仓库外资源（见 AGENTS.md / project-doc-planner）
+.local/
+external-projects/
+examples/
+
+# 宿主全局配置 home 的本地副本，不入库
+.codex/
 .codex-*
+/.zcode/
+/.dsh/
+
+# CodeGraph 索引
+/.codegraph/
+
+# 安装器运行时产物：stage 与备份目录建在宿主 home 下，若在仓库内试装会留下
+.install-stage.*
+backups/
+
+# 测试在仓库根创建的临时 fixture（tests/standalone_workflow_contract.test.mjs）
+.codex-posix-contract-*
+.codex-posix-invalid-header-*
+.codex-posix-invalid-unicode-*
+.codex-posix-normalized-home-*
+.codex-posix-quoted-contract-*
+.codex-posix-root-alias-*
+.codex-posix-unsafe-toml-*
+.external-preset-codex-*
+.external-preset-missing-*
