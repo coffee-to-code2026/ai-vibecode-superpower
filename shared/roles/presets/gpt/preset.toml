@@ -1,4 +1,4 @@
-description = "GPT 预设：Codex 14 角色绑定 gpt-6 / gpt-6.1 / gpt-6.2 系列。"
+description = "DeepSeek 预设：Codex 14 角色统一绑定 冬眠/deepseek-v4.1-flash，按思考档位分工。"
 
 [codex]
 
@@ -8,7 +8,7 @@ name = "gpt_6_luna_medium"
 description = "只读 Luna/medium 轻量扫描与快速定位角色。"
 model_reasoning_effort = "medium"
 readonly = true
-model = "gpt-6-luna"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "luna_high"
@@ -16,7 +16,7 @@ name = "gpt_6_luna_high"
 description = "只读 Luna/high 取证与实施后预审角色。"
 effort = "deep"
 readonly = true
-model = "gpt-6-luna"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "luna_xhigh"
@@ -24,7 +24,7 @@ name = "gpt_6_luna_xhigh"
 description = "只读 Luna/xhigh 深入取证与复杂预审角色。"
 model_reasoning_effort = "xhigh"
 readonly = true
-model = "gpt-6-luna"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "luna_max"
@@ -32,7 +32,7 @@ name = "gpt_6_luna_max"
 description = "Luna/max 受控简单写入叶节点。"
 effort = "max"
 readonly = false
-model = "gpt-6-luna"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "terra_high"
@@ -40,7 +40,7 @@ name = "gpt_6.1_terra_high"
 description = "Terra/high 常规契约写入角色。"
 effort = "deep"
 readonly = false
-model = "gpt-6.1-terra"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "terra_xhigh"
@@ -48,7 +48,7 @@ name = "gpt_6.1_terra_xhigh"
 description = "Terra/xhigh 高复杂度契约写入角色。"
 model_reasoning_effort = "xhigh"
 readonly = false
-model = "gpt-6.1-terra"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "terra_max"
@@ -56,7 +56,7 @@ name = "gpt_6.1_terra_max"
 description = "Terra/max 受保护写入、执行监管与集成负责人。"
 effort = "max"
 readonly = false
-model = "gpt-6.1-terra"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "sol_high"
@@ -64,7 +64,7 @@ name = "gpt_6.2_sol_high"
 description = "只读 Sol/high 常规独立评审与复审角色。"
 effort = "deep"
 readonly = true
-model = "gpt-6.2-sol"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "sol_xhigh"
@@ -72,31 +72,31 @@ name = "gpt_6.2_sol_xhigh"
 description = "只读 Sol/xhigh 有界技术定案与常规复审角色。"
 model_reasoning_effort = "xhigh"
 readonly = true
-model = "gpt-6.2-sol"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "astra_high"
-name = "gpt_6.2_astra_high"
+name = "gpt_6.3_astra_high"
 description = "只读 Astra/high 高难技术定案与复杂复审角色。"
 effort = "deep"
 readonly = true
-model = "gpt-6.2-astra"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "astra_xhigh"
-name = "gpt_6.2_astra_xhigh"
+name = "gpt_6.3_astra_xhigh"
 description = "只读 Astra/xhigh 未解根因与升级调查角色。"
 model_reasoning_effort = "xhigh"
 readonly = true
-model = "gpt-6.2-astra"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "astra_max"
-name = "gpt_6.2_astra_max"
+name = "gpt_6.3_astra_max"
 description = "只读 Astra/max 最高强度复审与最终升级验收角色。"
 effort = "max"
 readonly = true
-model = "gpt-6.2-astra"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "design_high"
@@ -105,7 +105,7 @@ description = "界面设计定案：依据项目规范和既有页面确定结�
 skill_desc = "界面设计定案；按任务需要在实现前确定结构、组件与用户操作路径。"
 effort = "deep"
 readonly = true
-model = "gpt-6.2-sol"
+model = "冬眠/deepseek-v4.1-flash"
 
 [[codex.role]]
 id = "design_review_high"
@@ -114,4 +114,4 @@ description = "界面设计复审：按用户操作路径走查实际页面，�
 skill_desc = "界面设计复审；按任务需要走查实际界面并检查截图，不承担界面实现。"
 effort = "deep"
 readonly = false
-model = "gpt-6.2-sol"
+model = "冬眠/deepseek-v4.1-flash"

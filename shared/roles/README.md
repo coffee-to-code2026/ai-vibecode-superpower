@@ -9,7 +9,7 @@
 - 用户只维护一份角色定义，即可生成 Codex 宿主的角色文件。
 - 新增一个模型方案（如 DeepSeek）只需新增一个预设目录，不修改翻译器与安装器。
 - 内置预设只是"用公开 schema 写好的普通数据文件"，用户可复制、修改或从零编写，机制完全相同。
-- 预设中的 `model` 由安装器原样写入 Codex role；本仓库内置 `gpt` 预设直接写 `gpt-6*` 字面值。
+- 预设中的 `model` 由安装器原样写入 Codex role；本仓库内置 `gpt` 预设 14 个角色统一写 `冬眠/deepseek-v4.1-flash`。
 
 非目标：
 
@@ -36,7 +36,7 @@ shared/roles/presets/<preset-name>/
 ## preset.toml schema
 
 ```toml
-description = "Codex 单角色示例，绑定 gpt-6-luna。"
+description = "Codex 单角色示例，绑定 冬眠/deepseek-v4.1-flash。"
 
 [codex]
 
@@ -54,7 +54,7 @@ effort = "deep"
 # true 表示只读角色。
 readonly = true
 # 角色 model；缺省时继承宿主小节 model。
-model = "gpt-6-luna"
+model = "冬眠/deepseek-v4.1-flash"
 # 可选：正文文件，缺省为 roles/<id>.md。
 # body = "luna_high.md"
 # 可选：覆盖推导出的 sandbox_mode。
@@ -68,7 +68,7 @@ model = "gpt-6-luna"
 - 顶层 `description` 必填，安装交互时展示给用户。
 - 宿主小节 `[codex]` 必须出现；安装器只翻译与目标客户端匹配的小节。dsh 无角色小节。
 - 宿主小节的 `model` 为该宿主角色默认值；角色块 `model` 覆盖之；两者都缺失时安装报错，不做静默回退。
-- `model` 写具体值（如 `gpt-6-luna`）；角色块 `model` 覆盖宿主小节 `model`，两者都缺失时报错。
+- `model` 写具体值（如 `冬眠/deepseek-v4.1-flash`）；角色块 `model` 覆盖宿主小节 `model`，两者都缺失时报错。
 - 绑定 key 缺失或绑定值非法时安装失败；缺失 key 一次性汇总列出，不静默回退。精确键 `<key>` 仍是必需项；额外 provider 通过后缀键 `<key>_<label>` 声明，安装时由 `--variants` / `-Variants` 或交互菜单选择要安装的组。
 - `id` 必填，预设内唯一，格式 `^[A-Za-z0-9][A-Za-z0-9_-]*$`；`name` 必填，格式 `^[A-Za-z0-9][A-Za-z0-9._-]*$`（首字符必须字母或数字，防止路径歧义），在同一预设内也必须唯一。
 - `effort`（取值 `basic` | `deep` | `max`）与 Codex 原生字段 `model_reasoning_effort` 必须提供其一；两者同时提供时报错，不允许歧义配置。
@@ -128,7 +128,7 @@ sandbox_mode = "<readonly 推导或显式值>"
 
 ## 内置预设
 
-- `presets/gpt/`：Codex 14 个角色（luna / terra / sol / astra 四档分工，另含界面设计定案与复审角色），模型为 `gpt-6*` 字面值。
+- `presets/gpt/`：Codex 14 个角色（luna / terra / sol / astra 四档分工，另含界面设计定案与复审角色），统一绑定 `冬眠/deepseek-v4.1-flash`，用思考档位区分深度。
 - 新增模型方案：新增 `presets/<name>/` 并运行 `-UpdateRoleManifest`，不改代码。
 
 ### 界面设计角色

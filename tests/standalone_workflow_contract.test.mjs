@@ -334,22 +334,24 @@ test('PowerShell manifest maintenance synchronizes shared role bodies', { skip: 
 });
 
 test('all fourteen gpt preset roles carry model routing fields', async () => {
+  const DS = '冬眠/deepseek-v4.1-flash';
   const expectedAllocation = {
-    luna_medium: { model: 'gpt-6-luna', nativeEffort: 'medium' },
-    luna_high: { model: 'gpt-6-luna', effort: 'deep' },
-    luna_xhigh: { model: 'gpt-6-luna', nativeEffort: 'xhigh' },
-    luna_max: { model: 'gpt-6-luna', effort: 'max', readonly: 'false' },
-    terra_high: { model: 'gpt-6.1-terra', effort: 'deep', readonly: 'false' },
-    terra_xhigh: { model: 'gpt-6.1-terra', nativeEffort: 'xhigh', readonly: 'false' },
-    terra_max: { model: 'gpt-6.1-terra', effort: 'max', readonly: 'false' },
-    sol_high: { model: 'gpt-6.2-sol', effort: 'deep' },
-    sol_xhigh: { model: 'gpt-6.2-sol', nativeEffort: 'xhigh' },
-    astra_high: { model: 'gpt-6.2-astra', effort: 'deep' },
-    astra_xhigh: { model: 'gpt-6.2-astra', nativeEffort: 'xhigh' },
-    astra_max: { model: 'gpt-6.2-astra', effort: 'max' },
-    design_high: { model: 'gpt-6.2-sol', effort: 'deep', name: 'gpt_6.2_sol_design_high' },
-    design_review_high: { model: 'gpt-6.2-sol', effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_review_high' }
+    luna_medium: { model: DS, nativeEffort: 'medium', name: 'gpt_6_luna_medium' },
+    luna_high: { model: DS, effort: 'deep', name: 'gpt_6_luna_high' },
+    luna_xhigh: { model: DS, nativeEffort: 'xhigh', name: 'gpt_6_luna_xhigh' },
+    luna_max: { model: DS, effort: 'max', readonly: 'false', name: 'gpt_6_luna_max' },
+    terra_high: { model: DS, effort: 'deep', readonly: 'false', name: 'gpt_6.1_terra_high' },
+    terra_xhigh: { model: DS, nativeEffort: 'xhigh', readonly: 'false', name: 'gpt_6.1_terra_xhigh' },
+    terra_max: { model: DS, effort: 'max', readonly: 'false', name: 'gpt_6.1_terra_max' },
+    sol_high: { model: DS, effort: 'deep', name: 'gpt_6.2_sol_high' },
+    sol_xhigh: { model: DS, nativeEffort: 'xhigh', name: 'gpt_6.2_sol_xhigh' },
+    astra_high: { model: DS, effort: 'deep', name: 'gpt_6.3_astra_high' },
+    astra_xhigh: { model: DS, nativeEffort: 'xhigh', name: 'gpt_6.3_astra_xhigh' },
+    astra_max: { model: DS, effort: 'max', name: 'gpt_6.3_astra_max' },
+    design_high: { model: DS, effort: 'deep', name: 'gpt_6.2_sol_design_high' },
+    design_review_high: { model: DS, effort: 'deep', readonly: 'false', name: 'gpt_6.2_sol_design_review_high' },
   };
+
   const text = await readFile(path.join(presetsRoot, 'gpt', 'preset.toml'), 'utf8');
   const blocks = text.split(/\[\[codex\.role\]\]/).slice(1);
   assert.equal(blocks.length, 14);
@@ -358,7 +360,7 @@ test('all fourteen gpt preset roles carry model routing fields', async () => {
     const block = blocks.find((candidate) => field(candidate, 'id') === id);
     assert.ok(block, `missing gpt preset role: ${id}`);
     const tier = id.slice(id.lastIndexOf('_') + 1);
-    const expectedName = expected.name ?? `${expected.model.replaceAll('-', '_')}_${tier}`;
+    const expectedName = expected.name;
     assert.equal(field(block, 'name'), expectedName, `name mismatch: ${id}`);
     assert.ok(field(block, 'description'), `description missing: ${id}`);
     assert.equal(field(block, 'model'), expected.model, `model mismatch: ${id}`);
@@ -1013,9 +1015,9 @@ test('POSIX external preset menu selects the displayed preset despite a same-nam
     await mkdir(path.dirname(external), { recursive: true });
     await cp(path.join(presetsRoot, 'gpt'), external, { recursive: true });
     const preset = await readFile(path.join(external, 'preset.toml'), 'utf8');
-    await writeFile(path.join(external, 'preset.toml'), preset.replace('gpt-6-luna', 'external/model'));
+    await writeFile(path.join(external, 'preset.toml'), preset.replaceAll('冬眠/deepseek-v4.1-flash', 'external/model'));
     await cp(external, cwdPreset, { recursive: true });
-    await writeFile(path.join(cwdPreset, 'preset.toml'), preset.replace('gpt-6-luna', 'cwd/model'));
+    await writeFile(path.join(cwdPreset, 'preset.toml'), preset.replaceAll('冬眠/deepseek-v4.1-flash', 'cwd/model'));
     const choices = [['1', 'external/model'], ['same-name', 'external/model'], ['./same-name', 'cwd/model']];
     for (const [index, [choice, expectedModel]] of choices.entries()) {
       const codexHome = path.join(root, `codex-${index}`);
@@ -1054,7 +1056,7 @@ test('POSIX codex installer installs an external preset from the fixed root', as
     const roleFiles = (await readdir(roleDir)).filter((name) => name.endsWith('.toml'));
     assert.equal(roleFiles.length, 14);
     const firstRole = await readFile(path.join(roleDir, 'gpt_6_luna_high.toml'), 'utf8');
-    assert.match(firstRole, /^model = "gpt-6-luna"$/m);
+    assert.match(firstRole, /^model = "冬眠\/deepseek-v4\.1-flash"$/m);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
