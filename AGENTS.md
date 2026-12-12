@@ -35,6 +35,6 @@
 
 ## 修改与验证
 
-1. 内置预设或共享正文变更后，运行 `-UpdateRoleManifest` / `--update-role-manifest` 同步正文并更新 [presets.sha256](shared/roles/presets.sha256)。新增模型方案只需增加预设并更新 manifest。本仓库有三个内置预设：`gpt`（Codex，14 角色统一绑定 `冬眠/deepseek-v4.1-flash`）、`ds`（ZCode，5 角色走 `local:ds_flash`）与 `glm`（ZCode，7 角色走 `local:glm_flash` / `local:glm_main`）。
+1. 内置预设或共享正文变更后，运行 `-UpdateRoleManifest` / `--update-role-manifest` 同步正文并更新 [presets.sha256](shared/roles/presets.sha256)。新增模型方案只需增加预设并更新 manifest。本仓库有三个内置预设：`gpt`（Codex，14 角色统一绑定 `duocai/deepseek-v4.1-flash`）、`ds`（ZCode，5 角色走 `local:ds_flash`）与 `glm`（ZCode，7 角色走 `local:glm_flash` / `local:glm_main`）。
 2. 只有用户要求部署时，运行对应平台的 `install` 脚本并选择目标客户端与预设，核对已安装文件与渲染产物一致。
 3. 保留实际错误和未验证项；不得用未证明兼容的 fallback 隐藏问题。
