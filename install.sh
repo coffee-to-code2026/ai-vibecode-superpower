@@ -1526,14 +1526,15 @@ render_preset() {
                     printf 'sandbox_mode = "%s"\n' "$r_sandbox_q"
                 } > "$rd_files/$r_name.toml"
                 printf '%s\n' "$r_name.toml" >> "$render_dir/names.txt"
+            fi
 
-            if [ "$(pget "P_R${rridx}_SET_skill_desc")" = 1 ]; then
-                r_route_desc=$(pget "P_R${rridx}_skill_desc")
-            else
-                r_route_desc=$r_desc
-            fi
-            printf -- '- `%s`：%s\n' "$r_name" "$r_route_desc" >> "$render_dir/route.txt"
-            fi
+        # 角色清单行对两个宿主都生成，供 SKILL.md 的 <!-- preset-roles --> 注入。
+        if [ "$(pget "P_R${rridx}_SET_skill_desc")" = 1 ]; then
+            r_route_desc=$(pget "P_R${rridx}_skill_desc")
+        else
+            r_route_desc=$r_desc
+        fi
+        printf -- '- `%s`：%s\n' "$r_name" "$r_route_desc" >> "$render_dir/route.txt"
     done < "$render_dir/section-roles.txt"
 
     ROLE_COUNT_OUT=$section_role_count
